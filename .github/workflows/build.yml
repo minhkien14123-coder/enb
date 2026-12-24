@@ -1,0 +1,40 @@
+name: Build ENB.dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Compile ENB.dylib
+        run: |
+          mkdir -p out
+          xcrun -sdk iphoneos clang++ -arch arm64 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -miphoneos-version-min=13.0 \
+            -std=c++17 -fobjc-arc -O2 -dynamiclib \
+            -install_name @rpath/ENB.dylib \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework CoreGraphics \
+            enb.mm -o out/ENB.dylib
+          codesign -f -s - out/ENB.dylib
+
+      - name: Upload ENB.dylib Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ENB-dylib
+          path: out/ENB.dylib
