@@ -6,6 +6,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <stddef.h>
+#include <dlfcn.h>
+#include <string.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
@@ -28,12 +30,14 @@ typedef struct {
     float filmic, temperature, vibrance, aberration, ao, aoRadius, dof, dofStart, rays, flare, adapt;
     float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
     float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
+    float carDrops, carAlways;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
 } ENBParams;
 
 static ENBParams gCfg = {
     .enable = 1,
+    .carDrops = 1.0f, .carAlways = 0.0f,    // giọt mưa trên xe: tự hiện khi game mưa
     // độ nét
     .sharpen = 1.8f, .clarity = 0.3f, .fxaa = 0.4f, .grain = 0.0f, .aberration = 0.0f,
     // ánh sáng
@@ -59,6 +63,7 @@ static NSString *shaderSource(void) {
         float filmic; float temperature; float vibrance; float aberration; float ao; float aoRadius; float dof; float dofStart; float rays; float flare; float adapt;
         float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
         float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
+        float carDrops; float carAlways;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth;
     };
@@ -117,6 +122,38 @@ static NSString *shaderSource(void) {
         }
         float fade = 1.0f - smoothstep(30.0f, 60.0f, L);
         return float4(bounce * (0.28f * fade), saturate(sum * 0.28f) * fade);
+    }
+
+    // ===== hạt mưa bám trên xe =====
+    float dropHash(float2 v) {
+        return fract(sin(dot(v, float2(127.1f, 311.7f))) * 43758.5453f);
+    }
+    // một lớp giọt theo ô lưới: trả về (pháp tuyến x, pháp tuyến y, độ phủ)
+    float3 dropLayer(float2 g, float t, float density) {
+        float col = floor(g.x);
+        g.y -= t * (0.02f + 0.10f * dropHash(float2(col, 3.0f)));     // mỗi cột trôi xuống một tốc độ
+        float2 id = floor(g);
+        float h = dropHash(id);
+        if (h > density) return float3(0.0f);
+        float2 at = float2(0.3f + 0.4f * dropHash(id + float2(1.7f, 9.2f)), 0.3f + 0.4f * dropHash(id + float2(8.3f, 2.8f)));
+        float r = 0.12f + 0.18f * dropHash(id + float2(4.1f, 6.6f));
+        float2 d = (fract(g) - at) / r;
+        d.y *= 0.85f;
+        float len = length(d);
+        if (len >= 1.0f) return float3(0.0f);
+        return float3(d.x, d.y, 1.0f - smoothstep(0.75f, 1.0f, len));
+    }
+    // vùng xe: ở giữa màn hình, gần camera và gần hơn mặt đường hai bên cùng hàng
+    float carMask(depth2d<float, access::read> dep, float2 uv, constant Params &p) {
+        float box = smoothstep(0.26f, 0.32f, uv.x) * (1.0f - smoothstep(0.68f, 0.74f, uv.x))
+                  * smoothstep(0.36f, 0.42f, uv.y) * (1.0f - smoothstep(0.90f, 0.95f, uv.y));
+        if (box <= 0.0f) return 0.0f;
+        float z = rawDepth(dep, uv, p);
+        if (isSky(z, p)) return 0.0f;
+        float L = linDepth(z, p);
+        if (L > 14.0f) return 0.0f;
+        float side = max(linDepth(rawDepth(dep, float2(0.18f, uv.y), p), p), linDepth(rawDepth(dep, float2(0.82f, uv.y), p), p));
+        return box * smoothstep(0.04f, 0.12f, (side - L) / side);
     }
 
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
@@ -198,6 +235,26 @@ static NSString *shaderSource(void) {
                 float focus = linDepth(rawDepth(dep, float2(0.5f, 0.6f), p), p);
                 float b = smoothstep(0.35f, 2.5f, abs(linDepth(z, p) - focus) / (focus + 3.0f)) * p.autofocus;
                 if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.2f * b + bias, 0.0f))).rgb, saturate(b * 1.5f));
+            }
+        }
+
+        if (p.carDrops > 0.0f && p.hasDepth != 0u) {
+            float m = carMask(dep, uv, p);
+            if (m > 0.0f) {
+                float2 g = float2(uv.x * aspect, uv.y);
+                float3 d = dropLayer(g * 60.0f, p.time, 0.30f);
+                float3 big = dropLayer(g * 28.0f + float2(5.3f, 1.9f), p.time * 0.6f, 0.16f);
+                if (big.z > d.z) d = big;
+                float a = d.z * m * p.carDrops;
+                if (a > 0.0f) {
+                    // thấu kính nhỏ: ảnh lộn ngược, mép trên tối, mép dưới sáng, một đốm sáng
+                    float3 lens = src.sample(smp, uv - float2(d.x / aspect, d.y) * 0.022f, level(0.0f)).rgb;
+                    lens *= 1.0f - 0.45f * smoothstep(0.4f, 1.0f, length(float2(d.x, d.y))) * saturate(0.5f - d.y);
+                    lens += float3(0.16f) * smoothstep(0.2f, 0.9f, d.y);
+                    float2 hl = float2(d.x + 0.35f, d.y + 0.4f);
+                    lens += float3(0.6f) * (1.0f - smoothstep(0.1f, 0.3f, length(hl)));
+                    c = mix(c, lens, saturate(a));
+                }
             }
         }
 
@@ -423,6 +480,8 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"red"]) gCfg.red = clampf(v, -1.0f, 1.0f);
         else if ([k isEqualToString:@"green"]) gCfg.green = clampf(v, -1.0f, 1.0f);
         else if ([k isEqualToString:@"blue"]) gCfg.blue = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"cardrops"]) gCfg.carDrops = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"cardropsalways"]) gCfg.carAlways = v > 0.5f;
         else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"maptop"]) { gCfg.mapT = v;  }
@@ -564,6 +623,55 @@ static int chooseDepth(void) {
 
 #pragma mark - Vẽ
 
+// Thời tiết thật của game (giống RainFX.m): mưa do game hoặc do Menyoo đặt đều đọc được.
+#define HASH_GET_RAIN_LEVEL 0x96695E368AD855F3ULL
+static void      (*sRegister)(void *, void (*)(void));
+static void      (*sWait)(uint32_t);
+static void      (*sInit)(uint64_t);
+static uint64_t *(*sCall)(void);
+static volatile float gGameRain = -1.0f;          // -1 = chưa đọc được từ game
+
+static void weatherScript(void) {
+    int wet = -1;
+    for (;;) {
+        sInit(HASH_GET_RAIN_LEVEL);
+        const uint64_t *r = sCall();
+        float v = 0.0f;
+        if (r) memcpy(&v, r, sizeof(v));
+        gGameRain = MAX(0.0f, MIN(1.0f, v));
+        int now = gGameRain > 0.02f;
+        if (now != wet) { wet = now; @autoreleasepool { ENBLog(@"thời tiết game: %@ (mức %.2f)", now ? @"MƯA" : @"tạnh", gGameRain); } }
+        sWait(200);
+    }
+}
+// Gọi lại được nhiều lần: ScriptHookV có thể nạp sau file này.
+static void hookWeather(void) {
+    static BOOL done;
+    if (done) return;
+    void *h = dlopen("@rpath/ScriptHookV.dylib", RTLD_NOLOAD | RTLD_NOW);
+    if (!h) h = RTLD_DEFAULT;
+    sRegister = (void (*)(void *, void (*)(void)))dlsym(h, "scriptRegister");
+    sWait = (void (*)(uint32_t))dlsym(h, "scriptWait");
+    sInit = (void (*)(uint64_t))dlsym(h, "nativeInit");
+    sCall = (uint64_t *(*)(void))dlsym(h, "nativeCall");
+    if (!sRegister || !sWait || !sInit || !sCall) return;
+    done = YES;
+    sRegister((void *)&gGameRain, weatherScript);
+    ENBLog(@"đã nối ScriptHookV để đọc thời tiết");
+}
+// ướt dần khi bắt đầu mưa (1.5 giây), khô chậm khi tạnh (4 giây)
+static float rainAmount(void) {
+    static float rain;
+    static double last;
+    double now = CACurrentMediaTime();
+    float dt = last > 0 ? (float)MIN(0.1, now - last) : 0.016f;
+    last = now;
+    float level = gGameRain;
+    float target = level > 0.02f ? MIN(1.0f, 0.4f + level) : 0.0f;
+    rain = target > rain ? MIN(target, rain + dt / 1.5f) : MAX(target, rain - dt / 4.0f);
+    return rain;
+}
+
 static void probeConsume(uint32_t idx) {
     const float *d = (const float *)gProbeBuf[idx].contents;
     const int n = PROBE_W * PROBE_H;
@@ -593,6 +701,7 @@ static void probeConsume(uint32_t idx) {
 
 static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     gFrame++;
+    if (gFrame % 120 == 1) hookWeather();
 
     id<MTLTexture> depth = nil;
     CandInfo info = {0};
@@ -646,6 +755,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.vpH = !depth ? 1 : info.vpH > 0 ? MIN(info.vpH, (float)depth.height) : depth.height;
     p.tanHalfFovY = tanf(gFov * (float)M_PI / 360.0f);
     p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
+    float wet = rainAmount();                     // gọi mỗi frame để mờ dần đúng nhịp
+    p.carDrops *= p.carAlways > 0.5f ? 1.0f : wet;
     p.night = gNight;
     p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
     // máy nóng hoặc bật tiết kiệm pin: bỏ các phần nặng
@@ -762,6 +873,8 @@ static const MenuItem kItems[] = {
     ITEM("dofstart", "Phông từ xa", dofStart, 5, 500), ITEM("vignette", "Tối viền", vignette, 0, 1),
     ITEM("grain", "Hạt nhiễu", grain, 0, 0.05f),       ITEM("aberration", "Viền màu", aberration, 0, 0.01f),
     ITEM("letterbox", "Viền đen", letterbox, 0, 0.15f),
+    ITEM("cardrops", "Mưa trên xe", carDrops, 0, 1),
+    ITEM("cardropsalways", "Mưa xe: luôn", carAlways, 0, 1),
     ITEM("autofocus", "Tự lấy nét", autofocus, 0, 1),  ITEM("gi", "Ánh sáng hắt", gi, 0, 2),
     ITEM("deband", "Khử dải màu", deband, 0, 1),       ITEM("dehaze", "Khử mù", dehaze, 0, 1),
     ITEM("lensdirt", "Bụi ống kính", lensDirt, 0, 1),  ITEM("nightbright", "Đêm: sáng", nightBright, 0, 1),
@@ -814,6 +927,7 @@ static void takeFX(NSString *name, float v, NSMutableString *out, NSMutableSet *
     NSString *key = nil;
     float x = v;
     if ([n containsString:@"night"] || [n containsString:@"interior"]) return;     // chỉ lấy giá trị ban ngày
+    if ([n hasPrefix:@"rain"] || [n containsString:@"lens"]) return;               // thông số của hiệu ứng mưa / ống kính riêng
     if ([n containsString:@"saturation"] && v >= 0 && v <= 2) key = @"saturation";
     else if ([n containsString:@"contrast"] && v >= 0.7f && v <= 1.5f) key = @"contrast";
     else if (([n containsString:@"exposure"] || [n containsString:@"brightness"]) && v >= 0.5f && v <= 1.8f) key = @"exposure";
@@ -823,7 +937,7 @@ static void takeFX(NSString *name, float v, NSMutableString *out, NSMutableSet *
     else if ([n containsString:@"vibrance"] && v >= 0 && v <= 1) key = @"vibrance";
     else if ([n containsString:@"grain"] && v >= 0 && v <= 0.05f) key = @"grain";
     else if ([n containsString:@"bloom"] && ([n containsString:@"amount"] || [n containsString:@"intensity"]) && v >= 0 && v <= 5) {
-        key = @"bloom"; x = v * 0.067f;
+        key = @"bloom"; x = v <= 0.3f ? v : v * 0.067f;     // số nhỏ là đã cùng thang với bản này
     }
     if (!key || [used containsObject:key]) return;
     [used addObject:key];
@@ -894,8 +1008,13 @@ static NSString *convertFX(NSString *text, int *count) {
 
 - (void)buildInWindow:(UIWindow *)win {
     CGFloat W = 340, H = MIN(win.bounds.size.height - 40, 440);
-    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width / 2 - 24, 8, 48, 28) action:@selector(toggle)];
-    self.button.alpha = 0.55;
+    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width - 40, 2, 36, 24) action:@selector(toggle)];
+    self.button.alpha = 0.12;                        // mờ, nằm góc trên phải
+    self.button.titleLabel.font = [UIK(UIFont) systemFontOfSize:11];
+    // nhớ chỗ đã kéo tới lần trước
+    float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
+    float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
+    if (bx > 0 && by > 0 && bx < win.bounds.size.width && by < win.bounds.size.height) self.button.center = CGPointMake(bx, by);
     [self.button addGestureRecognizer:[[UIK(UIPanGestureRecognizer) alloc] initWithTarget:self action:@selector(drag:)]];
 
     self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake((win.bounds.size.width - W) / 2, 40, W, H - 20)];
@@ -1026,12 +1145,17 @@ static NSString *convertFX(NSString *text, int *count) {
 }
 - (void)toggle {
     self.panel.hidden = !self.panel.hidden;
+    self.button.alpha = self.panel.hidden ? 0.12 : 0.9;
     [self refresh];
 }
 - (void)drag:(UIPanGestureRecognizer *)g {
     CGPoint d = [g translationInView:self.button.superview];
     self.button.center = CGPointMake(self.button.center.x + d.x, self.button.center.y + d.y);
     [g setTranslation:CGPointMake(0, 0) inView:self.button.superview];
+    if (g.state == UIGestureRecognizerStateEnded) {
+        [NSUserDefaults.standardUserDefaults setFloat:self.button.center.x forKey:@"enbButtonX"];
+        [NSUserDefaults.standardUserDefaults setFloat:self.button.center.y forKey:@"enbButtonY"];
+    }
 }
 
 // mỗi giây: gắn menu vào cửa sổ game và đọc lại enb.ini nếu vừa được sửa bên ngoài
