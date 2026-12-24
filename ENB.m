@@ -1,9 +1,11 @@
 // ENB.m v2: hậu kỳ kiểu ENB PC (SSAO, tia nắng, lóa ống kính, tự chỉnh sáng, tone điện ảnh, xoá phông xa, bloom, làm nét...) cho game Metal/iOS (ARM64).
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
-// Build: -fobjc-arc, framework Foundation Metal QuartzCore
-// Chỉnh lúc đang chơi: Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
+// Build: -fobjc-arc, framework Foundation UIKit Metal QuartzCore
+// Chỉnh lúc đang chơi: nút ENB trên màn hình (kéo để dời chỗ), hoặc Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#include <stddef.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
@@ -537,7 +539,7 @@ static void probeConsume(uint32_t idx) {
 }
 
 static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
-    if (gFrame++ % 120 == 0) reloadConfig();
+    gFrame++;
 
     id<MTLTexture> depth = nil;
     CandInfo info = {0};
@@ -683,10 +685,198 @@ static void install(void) {
     ENBLog(@"đã chạy trên %@", gDev.name);
 }
 
+#pragma mark - Menu trong game
+
+typedef struct { const char *key, *title; size_t off; float lo, hi; } MenuItem;
+#define ITEM(k, t, f, lo, hi) { k, t, offsetof(ENBParams, f), lo, hi }
+static const MenuItem kItems[] = {
+    ITEM("sharpen", "Độ nét", sharpen, 0, 3),          ITEM("clarity", "Độ trong", clarity, 0, 1),
+    ITEM("fxaa", "Khử răng cưa", fxaa, 0, 1),          ITEM("exposure", "Độ sáng", exposure, 0.3f, 2),
+    ITEM("adapt", "Tự chỉnh sáng", adapt, 0, 1),       ITEM("contrast", "Tương phản", contrast, 0.7f, 1.5f),
+    ITEM("gamma", "Gamma", gammaC, 0.6f, 1.6f),        ITEM("shadows", "Vùng tối", shadows, -1, 1),
+    ITEM("highlights", "Vùng sáng", highlights, -1, 1), ITEM("saturation", "Bão hoà", saturation, 0, 2),
+    ITEM("vibrance", "Màu nhạt", vibrance, 0, 1),      ITEM("temperature", "Ấm / lạnh", temperature, -1, 1),
+    ITEM("filmic", "Điện ảnh", filmic, 0, 1),          ITEM("tealorange", "Tông phim", tealOrange, 0, 1),
+    ITEM("levels", "Mức đen trắng", levels, 0, 1),     ITEM("ao", "Bóng SSAO", ao, 0, 1),
+    ITEM("aoradius", "Cỡ bóng", aoRadius, 0.1f, 3),    ITEM("bloom", "Bloom", bloom, 0, 1),
+    ITEM("rays", "Tia nắng", rays, 0, 2),              ITEM("flare", "Lóa ống kính", flare, 0, 2),
+    ITEM("streak", "Vệt sáng", streak, 0, 2),          ITEM("fog", "Sương", fog, 0, 1),
+    ITEM("fogstart", "Sương từ xa", fogStart, 5, 500), ITEM("dof", "Xoá phông", dof, 0, 1),
+    ITEM("dofstart", "Phông từ xa", dofStart, 5, 500), ITEM("vignette", "Tối viền", vignette, 0, 1),
+    ITEM("grain", "Hạt nhiễu", grain, 0, 0.05f),       ITEM("aberration", "Viền màu", aberration, 0, 0.01f),
+    ITEM("letterbox", "Viền đen", letterbox, 0, 0.15f),
+};
+#define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
+
+static float *itemValue(int i) { return (float *)((char *)&gCfg + kItems[i].off); }
+static NSString *iniPath(void) { return [docDir() stringByAppendingPathComponent:@"enb.ini"]; }
+static NSDate *iniDate(void) {
+    return [NSFileManager.defaultManager attributesOfItemAtPath:iniPath() error:nil].fileModificationDate;
+}
+
+@interface ENBMenu : NSObject
+@property (nonatomic, strong) UIButton *button;
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UISwitch *power;
+@property (nonatomic, strong) NSMutableArray<UISlider *> *sliders;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *values;
+@property (nonatomic, strong) NSDate *seen;     // ngày sửa enb.ini đã đọc
+@end
+
+@implementation ENBMenu
+
+- (UILabel *)label:(NSString *)text frame:(CGRect)f {
+    UILabel *l = [[UILabel alloc] initWithFrame:f];
+    l.text = text;
+    l.textColor = UIColor.whiteColor;
+    l.font = [UIFont systemFontOfSize:13];
+    return l;
+}
+
+- (UIButton *)buttonTitle:(NSString *)title frame:(CGRect)f action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = f;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.9];
+    b.layer.cornerRadius = 6;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)buildInWindow:(UIWindow *)win {
+    CGFloat W = 340, H = MIN(win.bounds.size.height - 40, 420);
+    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width / 2 - 24, 8, 48, 28) action:@selector(toggle)];
+    self.button.alpha = 0.55;
+    [self.button addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - W) / 2, 40, W, H - 20)];
+    self.panel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+    self.panel.layer.cornerRadius = 10;
+    self.panel.hidden = YES;
+
+    [self.panel addSubview:[self label:@"Bật ENB" frame:CGRectMake(12, 8, 80, 31)]];
+    self.power = [[UISwitch alloc] initWithFrame:CGRectMake(90, 8, 51, 31)];
+    [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
+    [self.panel addSubview:self.power];
+    [self.panel addSubview:[self buttonTitle:@"Mặc định" frame:CGRectMake(W - 158, 8, 90, 30) action:@selector(reset)]];
+    [self.panel addSubview:[self buttonTitle:@"Đóng" frame:CGRectMake(W - 62, 8, 52, 30) action:@selector(toggle)]];
+
+    NSArray<NSString *> *names = @[@"Tự nhiên", @"Điện ảnh", @"Rực rỡ", @"Mưa lạnh"];
+    for (int i = 0; i < 4; i++) {
+        UIButton *b = [self buttonTitle:names[i] frame:CGRectMake(10 + i * 81, 46, 77, 30) action:@selector(preset:)];
+        b.tag = i + 1;
+        b.titleLabel.font = [UIFont systemFontOfSize:13];
+        [self.panel addSubview:b];
+    }
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 84, W, self.panel.bounds.size.height - 90)];
+    scroll.contentSize = CGSizeMake(W, ITEM_N * 36);
+    [self.panel addSubview:scroll];
+    self.sliders = [NSMutableArray array];
+    self.values = [NSMutableArray array];
+    for (int i = 0; i < ITEM_N; i++) {
+        CGFloat y = i * 36;
+        [scroll addSubview:[self label:@(kItems[i].title) frame:CGRectMake(12, y, 100, 32)]];
+        UISlider *s = [[UISlider alloc] initWithFrame:CGRectMake(114, y, W - 178, 32)];
+        s.minimumValue = kItems[i].lo;
+        s.maximumValue = kItems[i].hi;
+        s.tag = i;
+        [s addTarget:self action:@selector(slide:) forControlEvents:UIControlEventValueChanged];
+        [s addTarget:self action:@selector(save) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [scroll addSubview:s];
+        UILabel *v = [self label:@"" frame:CGRectMake(W - 56, y, 50, 32)];
+        [scroll addSubview:v];
+        [self.sliders addObject:s];
+        [self.values addObject:v];
+    }
+    [self refresh];
+}
+
+- (NSString *)format:(int)i {
+    return [NSString stringWithFormat:kItems[i].hi < 0.1f ? @"%.4f" : kItems[i].hi > 50 ? @"%.0f" : @"%.2f", *itemValue(i)];
+}
+- (void)refresh {
+    self.power.on = gCfg.enable > 0.5f;
+    for (int i = 0; i < (int)self.sliders.count; i++) {
+        self.sliders[i].value = *itemValue(i);
+        self.values[i].text = [self format:i];
+    }
+}
+- (void)slide:(UISlider *)s {
+    int i = (int)s.tag;
+    *itemValue(i) = s.value;
+    self.values[i].text = [self format:i];
+}
+- (void)save {
+    NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\n", gCfg.enable > 0.5f, gFov];
+    for (int i = 0; i < ITEM_N; i++) [t appendFormat:@"%s=%.4f\n", kItems[i].key, *itemValue(i)];
+    if (gMapUserX) [t appendFormat:@"mapleft=%.4f\nmapright=%.4f\n", gCfg.mapL, gCfg.mapR];
+    [t appendFormat:@"maptop=%.4f\n", gCfg.mapT];
+    NSError *err = nil;
+    if (![t writeToFile:iniPath() atomically:YES encoding:NSUTF8StringEncoding error:&err]) ENBLog(@"không lưu được enb.ini: %@", err);
+    self.seen = iniDate();
+}
+- (void)powerChanged { gCfg.enable = self.power.on ? 1 : 0; [self save]; }
+- (void)preset:(UIButton *)b {
+    float on = gCfg.enable;
+    gCfg = gDefault;
+    applyPreset((int)b.tag);
+    gCfg.enable = on;
+    [self refresh];
+    [self save];
+}
+- (void)reset {
+    gCfg = gDefault;
+    gFov = 55.0f;
+    gMapUserX = NO;
+    [self refresh];
+    [self save];
+}
+- (void)toggle {
+    self.panel.hidden = !self.panel.hidden;
+    [self refresh];
+}
+- (void)drag:(UIPanGestureRecognizer *)g {
+    CGPoint d = [g translationInView:self.button.superview];
+    self.button.center = CGPointMake(self.button.center.x + d.x, self.button.center.y + d.y);
+    [g setTranslation:CGPointZero inView:self.button.superview];
+}
+
+// mỗi giây: gắn menu vào cửa sổ game và đọc lại enb.ini nếu vừa được sửa bên ngoài
+- (void)tick {
+    NSDate *date = iniDate();
+    if (date && ![date isEqualToDate:self.seen]) {
+        self.seen = date;
+        reloadConfig();
+        if (!self.panel.hidden) [self refresh];
+    }
+    UIWindow *win = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
+    }
+    if (!win) win = UIApplication.sharedApplication.windows.firstObject;
+    if (!win) return;
+    if (!self.button) [self buildInWindow:win];
+    if (self.button.superview != win) { [win addSubview:self.panel]; [win addSubview:self.button]; }
+    [win bringSubviewToFront:self.panel];
+    [win bringSubviewToFront:self.button];
+}
+@end
+
+static ENBMenu *gMenu;
+static void startMenu(void) {
+    if (gMenu || !gHooked) return;
+    gMenu = [ENBMenu new];
+    gMenu.seen = iniDate();
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { [gMenu tick]; }];
+}
+
 __attribute__((constructor)) static void enb_init(void) {
     Class l = [CAMetalLayer class];
     swizzle(l, @selector(setFramebufferOnly:), (IMP)h_setFBO, (IMP *)&o_setFBO);
     swizzle(l, @selector(nextDrawable), (IMP)h_next, (IMP *)&o_next);
     // cài sau RainFX (1.5 giây) và trước SSR (3 giây): chỉnh màu sau phản chiếu, trước giọt mưa
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ install(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ install(); startMenu(); });
 }
