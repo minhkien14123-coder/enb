@@ -5,7 +5,6 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-__asm__(".linker_option \"-framework\", \"UIKit\"");   // tự liên kết UIKit dù lệnh build thiếu
 #include <stddef.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -28,6 +27,7 @@ typedef struct {
     float mapL, mapR, mapT;     // khung mini map (uv), kéo xuống tới đáy màn hình
     float filmic, temperature, vibrance, aberration, ao, aoRadius, dof, dofStart, rays, flare, adapt;
     float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
+    float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
 } ENBParams;
@@ -42,6 +42,7 @@ static ENBParams gCfg = {
     .filmic = 0.35f, .contrast = 1.04f, .gammaC = 1.0f, .shadows = 0.05f, .highlights = -0.05f, .saturation = 1.0f,
     .vibrance = 0.15f, .temperature = 0.0f, .tealOrange = 0.15f, .levels = 1.0f, .vignette = 0.25f,
     // cảnh xa và khung hình
+    .red = 0.0f, .green = 0.0f, .blue = 0.0f,
     .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
     .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1,
@@ -57,6 +58,7 @@ static NSString *shaderSource(void) {
         float mapL; float mapR; float mapT;
         float filmic; float temperature; float vibrance; float aberration; float ao; float aoRadius; float dof; float dofStart; float rays; float flare; float adapt;
         float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
+        float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth;
     };
@@ -81,12 +83,12 @@ static NSString *shaderSource(void) {
     }
 
     // SSAO: điểm xung quanh nhô lên trên mặt đang xét thì che bớt ánh sáng
-    float occlusion(depth2d<float, access::read> dep, float2 uv, float2 gp, float aspect, constant Params &p) {
+    float4 occlusion(depth2d<float, access::read> dep, texture2d<float, access::sample> src, float2 uv, float2 gp, float aspect, constant Params &p) {
         float z = rawDepth(dep, uv, p);
-        if (isSky(z, p)) return 0.0f;
+        if (isSky(z, p)) return float4(0.0f);
         float3 P = posAt(dep, uv, aspect, p);
         float L = -P.z;
-        if (L > 60.0f) return 0.0f;
+        if (L > 60.0f) return float4(0.0f);
         float2 e = 1.5f / float2(p.vpW, p.vpH);
         float3 r = posAt(dep, uv + float2(e.x, 0.0f), aspect, p) - P;
         float3 l = P - posAt(dep, uv - float2(e.x, 0.0f), aspect, p);
@@ -96,20 +98,25 @@ static NSString *shaderSource(void) {
         float3 dy = (abs(d.z) < abs(u.z)) ? d : u;
         float3 N = cross(dy, dx);
         float nl = length(N);
-        if (nl < 1e-10f) return 0.0f;
+        if (nl < 1e-10f) return float4(0.0f);
         N /= nl;
         if (dot(N, P) > 0.0f) N = -N;
         float rad = min(p.aoRadius / (L * p.tanHalfFovY * 2.0f), 0.08f);
         float spin = fract(52.9829189f * fract(dot(gp, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
         float sum = 0.0f;
+        float3 bounce = float3(0.0f);
         for (int i = 0; i < 8; ++i) {
             float t = (float(i) + 0.5f) / 8.0f;
             float ang = spin + float(i) * 2.39996f;
             float3 v = posAt(dep, uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t), aspect, p) - P;
             float len = length(v);
-            sum += max(dot(N, v) / (len + 1e-4f) - 0.12f, 0.0f) * (1.0f - smoothstep(p.aoRadius, p.aoRadius * 2.0f, len));
+            float2 at = uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t);
+            float w = max(dot(N, v) / (len + 1e-4f) - 0.12f, 0.0f) * (1.0f - smoothstep(p.aoRadius, p.aoRadius * 2.0f, len));
+            sum += w;
+            if (p.gi > 0.0f) bounce += src.sample(smp, at, level(3.0f)).rgb * w;
         }
-        return saturate(sum * 0.28f) * (1.0f - smoothstep(30.0f, 60.0f, L));
+        float fade = 1.0f - smoothstep(30.0f, 60.0f, L);
+        return float4(bounce * (0.28f * fade), saturate(sum * 0.28f) * fade);
     }
 
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
@@ -153,6 +160,16 @@ static NSString *shaderSource(void) {
                 c = mix(c, aa, p.fxaa);
             }
         }
+        // khử dải màu ở vùng phẳng (bầu trời, sương)
+        if (p.deband > 0.0f) {
+            float a0 = fract(sin(dot(float2(gid), float2(12.9898f, 78.233f))) * 43758.5453f) * 6.2831853f;
+            float2 o = float2(cos(a0), sin(a0)) * px * 14.0f;
+            float2 o2 = float2(-o.y, o.x) * float2(aspect, 1.0f / aspect);
+            float3 m = (src.sample(smp, uv + o, level(0.0f)).rgb + src.sample(smp, uv - o, level(0.0f)).rgb
+                      + src.sample(smp, uv + o2, level(0.0f)).rgb + src.sample(smp, uv - o2, level(0.0f)).rgb) * 0.25f;
+            float diff = abs(luma(m) - luma(float3(base.r, base.g, base.b)));
+            c = mix(c, m, p.deband * (1.0f - smoothstep(0.008f, 0.025f, diff)));
+        }
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
             float around = luma(src.sample(smp, uv, level(max(4.0f + bias, 1.0f))).rgb);
@@ -171,9 +188,16 @@ static NSString *shaderSource(void) {
                 float3 skyColor = src.sample(smp, float2(uv.x, 0.08f), level(max(6.0f + bias, 1.0f))).rgb;
                 c = mix(c, skyColor, p.fog * (1.0f - exp(-far / 180.0f)));
             }
-            if (p.ao > 0.0f) {
-                float o = occlusion(dep, uv, float2(gid), p.vpW / p.vpH, p);
-                c *= 1.0f - p.ao * o * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));   // chỗ đang sáng gắt ít bị tối
+            if (p.ao > 0.0f || p.gi > 0.0f) {
+                float4 o = occlusion(dep, src, uv, float2(gid), p.vpW / p.vpH, p);
+                c *= 1.0f - p.ao * o.w * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));   // chỗ đang sáng gắt ít bị tối
+                c += o.xyz * (c + 0.08f) * p.gi;                                              // màu hắt từ vật bên cạnh
+            }
+            // tự lấy nét: nét ở chỗ nhân vật / xe (giữa, hơi thấp), trước và sau đó mờ dần
+            if (p.autofocus > 0.0f && !isSky(z, p)) {
+                float focus = linDepth(rawDepth(dep, float2(0.5f, 0.6f), p), p);
+                float b = smoothstep(0.35f, 2.5f, abs(linDepth(z, p) - focus) / (focus + 3.0f)) * p.autofocus;
+                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.2f * b + bias, 0.0f))).rgb, saturate(b * 1.5f));
             }
         }
 
@@ -183,7 +207,15 @@ static NSString *shaderSource(void) {
             float3 s = src.sample(smp, uv, level(max(float(i) + bias, 1.0f))).rgb;
             glow += s * saturate((luma(s) - 0.55f) * 2.2f);
         }
-        c += glow * (p.bloom * 2.0f) * (1.0f - saturate(c));
+        c += glow * (p.bloom * 2.0f * (1.0f + p.night * p.nightBloom * 3.0f)) * (1.0f - saturate(c));
+        if (p.lensDirt > 0.0f) {
+            float2 g = float2(uv.x * aspect, uv.y) * 9.0f;
+            float2 cell = floor(g);
+            float h = fract(sin(dot(cell, float2(127.1f, 311.7f))) * 43758.5453f);
+            float2 at = float2(0.25f + 0.5f * h, 0.25f + 0.5f * fract(h * 7.31f));
+            float spot = (1.0f - smoothstep(0.08f, 0.12f + 0.2f * fract(h * 3.7f), length(fract(g) - at))) * step(0.45f, h);
+            c += glow * (spot * p.lensDirt * 0.6f) * (1.0f - saturate(c));
+        }
 
         // vệt sáng ngang kiểu ống kính điện ảnh
         if (p.streak > 0.0f) {
@@ -249,6 +281,12 @@ static NSString *shaderSource(void) {
         c = mix(float3(luma(c)), c, p.saturation * (1.0f + p.vibrance * (1.0f - sat)));   // vibrance: màu nhạt được đẩy nhiều hơn
 
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
+        if (p.dehaze > 0.0f) {
+            float veil = p.dehaze * 0.12f;
+            c = saturate((c - veil) / (1.0f - veil));
+        }
+        c += c * (p.night * p.nightBright * 0.8f) * (1.0f - saturate(luma(c)));       // đêm: nâng vùng tối
+        c *= float3(1.0f + 0.2f * p.red, 1.0f + 0.2f * p.green, 1.0f + 0.2f * p.blue);
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * 2.0f;
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
@@ -292,7 +330,7 @@ static volatile uint32_t           gMatchFrame;           // frame gần nhất 
 static os_unfair_lock              gLock = OS_UNFAIR_LOCK_INIT;
 static BOOL                        gHooked, gEncoderHooked, gSawDraws;
 static char                        kDrawKey;
-static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1;
+static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1, gNight;
 
 static __thread __unsafe_unretained id tEnc;
 static __thread int      tSlot;
@@ -329,12 +367,10 @@ static void applyPreset(int n) {
     else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
 }
 
-static void reloadConfig(void) {
+static void applyText(NSString *t) {
     gCfg = gDefault;
     gFov = 55.0f;
     gMapUserX = NO;
-    NSString *t = [NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
-                                            encoding:NSUTF8StringEncoding error:nil];
     // preset đọc trước để các dòng khác luôn đè lên được
     for (NSString *line in [t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
@@ -377,10 +413,24 @@ static void reloadConfig(void) {
         else if ([k isEqualToString:@"highlights"]) gCfg.highlights = clampf(v, -1.0f, 1.0f);
         else if ([k isEqualToString:@"tealorange"]) gCfg.tealOrange = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"letterbox"]) gCfg.letterbox = clampf(v, 0.0f, 0.15f);
+        else if ([k isEqualToString:@"autofocus"]) gCfg.autofocus = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"gi"]) gCfg.gi = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"deband"]) gCfg.deband = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dehaze"]) gCfg.dehaze = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"lensdirt"]) gCfg.lensDirt = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"nightbright"]) gCfg.nightBright = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"nightbloom"]) gCfg.nightBloom = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"red"]) gCfg.red = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"green"]) gCfg.green = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"blue"]) gCfg.blue = clampf(v, -1.0f, 1.0f);
         else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"maptop"]) { gCfg.mapT = v;  }
     }
+}
+static void reloadConfig(void) {
+    applyText([NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
+                                        encoding:NSUTF8StringEncoding error:nil]);
 }
 
 #pragma mark - Bắt depth, chọn depth
@@ -528,6 +578,8 @@ static void probeConsume(uint32_t idx) {
     lum /= n;
     float target = fmaxf(0.85f, fminf(1.18f, 0.42f / (float)(lum + 0.02)));
     gExp += (target - gExp) * 0.03f;               // mắt thích nghi từ từ
+    float dark = fmaxf(0, fminf(1, (0.30f - (float)lum) / 0.18f));
+    gNight += (dark - gNight) * 0.03f;             // trời tối dần thì tăng các thông số ban đêm
     float k = 0;
     if (w > 0.05) {
         x /= w; y /= w;
@@ -594,9 +646,10 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.vpH = !depth ? 1 : info.vpH > 0 ? MIN(info.vpH, (float)depth.height) : depth.height;
     p.tanHalfFovY = tanf(gFov * (float)M_PI / 360.0f);
     p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
+    p.night = gNight;
     p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
     // máy nóng hoặc bật tiết kiệm pin: bỏ các phần nặng
-    if (pi.lowPowerModeEnabled || pi.thermalState == NSProcessInfoThermalStateSerious) { p.ao = 0; p.rays = 0; }
+    if (pi.lowPowerModeEnabled || pi.thermalState == NSProcessInfoThermalStateSerious) { p.ao = 0; p.rays = 0; p.gi = 0; }
 
     uint32_t idx = gFrame % 3;
     id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
@@ -688,6 +741,9 @@ static void install(void) {
 
 #pragma mark - Menu trong game
 
+// Lấy lớp UIKit lúc chạy: lệnh build không cần -framework UIKit
+#define UIK(n) NSClassFromString(@#n)
+
 typedef struct { const char *key, *title; size_t off; float lo, hi; } MenuItem;
 #define ITEM(k, t, f, lo, hi) { k, t, offsetof(ENBParams, f), lo, hi }
 static const MenuItem kItems[] = {
@@ -706,6 +762,11 @@ static const MenuItem kItems[] = {
     ITEM("dofstart", "Phông từ xa", dofStart, 5, 500), ITEM("vignette", "Tối viền", vignette, 0, 1),
     ITEM("grain", "Hạt nhiễu", grain, 0, 0.05f),       ITEM("aberration", "Viền màu", aberration, 0, 0.01f),
     ITEM("letterbox", "Viền đen", letterbox, 0, 0.15f),
+    ITEM("autofocus", "Tự lấy nét", autofocus, 0, 1),  ITEM("gi", "Ánh sáng hắt", gi, 0, 2),
+    ITEM("deband", "Khử dải màu", deband, 0, 1),       ITEM("dehaze", "Khử mù", dehaze, 0, 1),
+    ITEM("lensdirt", "Bụi ống kính", lensDirt, 0, 1),  ITEM("nightbright", "Đêm: sáng", nightBright, 0, 1),
+    ITEM("nightbloom", "Đêm: bloom", nightBloom, 0, 1), ITEM("red", "Đỏ", red, -1, 1),
+    ITEM("green", "Xanh lá", green, -1, 1),            ITEM("blue", "Xanh dương", blue, -1, 1),
 };
 #define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
 
@@ -715,7 +776,93 @@ static NSDate *iniDate(void) {
     return [NSFileManager.defaultManager attributesOfItemAtPath:iniPath() error:nil].fileModificationDate;
 }
 
-@interface ENBMenu : NSObject
+// Đổi enbseries.ini của PC sang thông số ở đây. Chỉ lấy được vài mục cơ bản; shader .fx không chạy được.
+static NSString *convertPC(NSString *text, int *count) {
+    NSMutableString *out = [NSMutableString string];
+    NSString *sec = @"";
+    *count = 0;
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([line hasPrefix:@"["] && [line hasSuffix:@"]"]) { sec = line.lowercaseString; continue; }
+        NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
+        if (kv.count != 2) continue;
+        NSString *k = [kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+        NSString *val = [kv[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+        float v = val.floatValue;
+        BOOL off = [val isEqualToString:@"false"];
+        NSString *add = nil;
+        if ([sec isEqualToString:@"[colorcorrection]"]) {
+            if ([k isEqualToString:@"brightness"]) add = [NSString stringWithFormat:@"exposure=%f", v];
+            else if ([k isEqualToString:@"gammacurve"] && v > 0.1f) add = [NSString stringWithFormat:@"gamma=%f", 1.0f / v];
+        } else if ([sec isEqualToString:@"[bloom]"]) {
+            if ([k isEqualToString:@"amountday"] || [k isEqualToString:@"amount"]) add = [NSString stringWithFormat:@"bloom=%f", v * 0.067f];
+        } else if ([sec isEqualToString:@"[effect]"] && off) {
+            if ([k isEqualToString:@"enablebloom"]) add = @"bloom=0";
+            else if ([k isEqualToString:@"enableambientocclusion"]) add = @"ao=0";
+            else if ([k isEqualToString:@"enablelens"]) add = @"flare=0";
+            else if ([k isEqualToString:@"enablesunrays"]) add = @"rays=0";
+            else if ([k isEqualToString:@"enabledepthoffield"]) add = @"autofocus=0";
+        }
+        if (add) { [out appendFormat:@"%@\n", add]; (*count)++; }
+    }
+    return out;
+}
+
+// File .fx / .fx.ini của PC: không chạy được shader DirectX, chỉ lấy các con số có tên quen thuộc.
+static void takeFX(NSString *name, float v, NSMutableString *out, NSMutableSet *used, int *count) {
+    NSString *n = name.lowercaseString;
+    NSString *key = nil;
+    float x = v;
+    if ([n containsString:@"night"] || [n containsString:@"interior"]) return;     // chỉ lấy giá trị ban ngày
+    if ([n containsString:@"saturation"] && v >= 0 && v <= 2) key = @"saturation";
+    else if ([n containsString:@"contrast"] && v >= 0.7f && v <= 1.5f) key = @"contrast";
+    else if (([n containsString:@"exposure"] || [n containsString:@"brightness"]) && v >= 0.5f && v <= 1.8f) key = @"exposure";
+    else if ([n containsString:@"gamma"] && v >= 0.65f && v <= 1.6f) { key = @"gamma"; x = 1.0f / v; }
+    else if ([n containsString:@"sharp"] && v >= 0 && v <= 3) key = @"sharpen";
+    else if ([n containsString:@"vignette"] && v >= 0 && v <= 1) key = @"vignette";
+    else if ([n containsString:@"vibrance"] && v >= 0 && v <= 1) key = @"vibrance";
+    else if ([n containsString:@"grain"] && v >= 0 && v <= 0.05f) key = @"grain";
+    else if ([n containsString:@"bloom"] && ([n containsString:@"amount"] || [n containsString:@"intensity"]) && v >= 0 && v <= 5) {
+        key = @"bloom"; x = v * 0.067f;
+    }
+    if (!key || [used containsObject:key]) return;
+    [used addObject:key];
+    [out appendFormat:@"%@=%f\n", key, x];
+    (*count)++;
+}
+static NSString *convertFX(NSString *text, int *count) {
+    NSMutableString *out = [NSMutableString string];
+    NSMutableSet *used = [NSMutableSet set];
+    *count = 0;
+    // bỏ chú thích
+    NSRegularExpression *com = [NSRegularExpression regularExpressionWithPattern:@"/\\*.*?\\*/|//[^\\n]*"
+                                   options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+    text = [com stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
+    // dạng trong file .fx:  float TenBien <string UIName="..."; ...> = {1.0};
+    NSRegularExpression *decl = [NSRegularExpression regularExpressionWithPattern:
+        @"\\b(?:float|int)\\s+(\\w+)\\s*(?:<([^>]*)>)?\\s*=\\s*\\{?\\s*(-?[0-9]*\\.?[0-9]+)" options:0 error:nil];
+    NSRegularExpression *ui = [NSRegularExpression regularExpressionWithPattern:@"UIName\\s*=\\s*\"([^\"]*)\"" options:0 error:nil];
+    for (NSTextCheckingResult *m in [decl matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+        NSString *name = [text substringWithRange:[m rangeAtIndex:1]];
+        if ([m rangeAtIndex:2].location != NSNotFound) {
+            NSString *note = [text substringWithRange:[m rangeAtIndex:2]];
+            NSTextCheckingResult *u = [ui firstMatchInString:note options:0 range:NSMakeRange(0, note.length)];
+            if (u) name = [note substringWithRange:[u rangeAtIndex:1]];
+        }
+        takeFX(name, [text substringWithRange:[m rangeAtIndex:3]].floatValue, out, used, count);
+    }
+    // dạng trong file .fx.ini:  Ten=1.0
+    if ([text.lowercaseString containsString:@".fx]"]) {
+        for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+            NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
+            if (kv.count == 2) takeFX(kv[0], kv[1].floatValue, out, used, count);
+        }
+    }
+    return out;
+}
+
+@interface ENBMenu : NSObject <UIDocumentPickerDelegate>
+@property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UISwitch *power;
@@ -727,37 +874,37 @@ static NSDate *iniDate(void) {
 @implementation ENBMenu
 
 - (UILabel *)label:(NSString *)text frame:(CGRect)f {
-    UILabel *l = [[UILabel alloc] initWithFrame:f];
+    UILabel *l = [[UIK(UILabel) alloc] initWithFrame:f];
     l.text = text;
-    l.textColor = UIColor.whiteColor;
-    l.font = [UIFont systemFontOfSize:13];
+    l.textColor = [UIK(UIColor) whiteColor];
+    l.font = [UIK(UIFont) systemFontOfSize:13];
     return l;
 }
 
 - (UIButton *)buttonTitle:(NSString *)title frame:(CGRect)f action:(SEL)sel {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *b = [UIK(UIButton) buttonWithType:UIButtonTypeSystem];
     b.frame = f;
     [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    b.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.9];
+    [b setTitleColor:[UIK(UIColor) whiteColor] forState:UIControlStateNormal];
+    b.backgroundColor = [UIK(UIColor) colorWithWhite:0.25 alpha:0.9];
     b.layer.cornerRadius = 6;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 
 - (void)buildInWindow:(UIWindow *)win {
-    CGFloat W = 340, H = MIN(win.bounds.size.height - 40, 420);
+    CGFloat W = 340, H = MIN(win.bounds.size.height - 40, 440);
     self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width / 2 - 24, 8, 48, 28) action:@selector(toggle)];
     self.button.alpha = 0.55;
-    [self.button addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    [self.button addGestureRecognizer:[[UIK(UIPanGestureRecognizer) alloc] initWithTarget:self action:@selector(drag:)]];
 
-    self.panel = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - W) / 2, 40, W, H - 20)];
-    self.panel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+    self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake((win.bounds.size.width - W) / 2, 40, W, H - 20)];
+    self.panel.backgroundColor = [UIK(UIColor) colorWithWhite:0 alpha:0.75];
     self.panel.layer.cornerRadius = 10;
     self.panel.hidden = YES;
 
     [self.panel addSubview:[self label:@"Bật ENB" frame:CGRectMake(12, 8, 80, 31)]];
-    self.power = [[UISwitch alloc] initWithFrame:CGRectMake(90, 8, 51, 31)];
+    self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(90, 8, 51, 31)];
     [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
     [self.panel addSubview:self.power];
     [self.panel addSubview:[self buttonTitle:@"Mặc định" frame:CGRectMake(W - 158, 8, 90, 30) action:@selector(reset)]];
@@ -767,11 +914,15 @@ static NSDate *iniDate(void) {
     for (int i = 0; i < 4; i++) {
         UIButton *b = [self buttonTitle:names[i] frame:CGRectMake(10 + i * 81, 46, 77, 30) action:@selector(preset:)];
         b.tag = i + 1;
-        b.titleLabel.font = [UIFont systemFontOfSize:13];
+        b.titleLabel.font = [UIK(UIFont) systemFontOfSize:13];
         [self.panel addSubview:b];
     }
 
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 84, W, self.panel.bounds.size.height - 90)];
+    [self.panel addSubview:[self buttonTitle:@"Nhập file" frame:CGRectMake(10, 82, 90, 28) action:@selector(pickFile)]];
+    self.status = [self label:@"" frame:CGRectMake(108, 82, W - 116, 28)];
+    [self.panel addSubview:self.status];
+
+    UIScrollView *scroll = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(0, 116, W, self.panel.bounds.size.height - 122)];
     scroll.contentSize = CGSizeMake(W, ITEM_N * 36);
     [self.panel addSubview:scroll];
     self.sliders = [NSMutableArray array];
@@ -779,7 +930,7 @@ static NSDate *iniDate(void) {
     for (int i = 0; i < ITEM_N; i++) {
         CGFloat y = i * 36;
         [scroll addSubview:[self label:@(kItems[i].title) frame:CGRectMake(12, y, 100, 32)]];
-        UISlider *s = [[UISlider alloc] initWithFrame:CGRectMake(114, y, W - 178, 32)];
+        UISlider *s = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(114, y, W - 178, 32)];
         s.minimumValue = kItems[i].lo;
         s.maximumValue = kItems[i].hi;
         s.tag = i;
@@ -834,6 +985,45 @@ static NSDate *iniDate(void) {
     [self refresh];
     [self save];
 }
+- (void)pickFile {
+    UIViewController *top = self.button.window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (!top) { self.status.text = @"Game không mở được bảng chọn file"; return; }
+    UIDocumentPickerViewController *picker =
+        [[UIK(UIDocumentPickerViewController) alloc] initWithDocumentTypes:@[@"public.item"] inMode:UIDocumentPickerModeImport];
+    picker.delegate = self;
+    [top presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    NSNumber *size = nil;
+    [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    NSData *data = url && size.unsignedLongLongValue < 2 * 1024 * 1024 ? [NSData dataWithContentsOfURL:url] : nil;
+    NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (!text && data) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    if (!text) { self.status.text = @"Không đọc được file"; return; }
+
+    int n = 0;
+    NSString *low = text.lowercaseString;
+    NSString *ext = url.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"fx"] || [ext isEqualToString:@"fxh"] || [low containsString:@".fx]"]) {
+        text = convertFX(text, &n);
+    } else if ([low containsString:@"[colorcorrection]"] || [low containsString:@"[effect]"] || [low containsString:@"[bloom]"]) {
+        text = convertPC(text, &n);
+    } else {
+        for (NSString *line in [low componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+            NSString *k = [[line componentsSeparatedByString:@"="].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            if (![line containsString:@"="]) continue;
+            if ([k isEqualToString:@"preset"] || [k isEqualToString:@"enable"]) n++;
+            for (int i = 0; i < ITEM_N; i++) if ([k isEqualToString:@(kItems[i].key)]) n++;
+        }
+    }
+    if (n == 0) { self.status.text = @"File không có thông số dùng được"; return; }
+    applyText(text);
+    [self refresh];
+    [self save];
+    self.status.text = [NSString stringWithFormat:@"Đã nhập %d thông số", n];
+}
 - (void)toggle {
     self.panel.hidden = !self.panel.hidden;
     [self refresh];
@@ -841,7 +1031,7 @@ static NSDate *iniDate(void) {
 - (void)drag:(UIPanGestureRecognizer *)g {
     CGPoint d = [g translationInView:self.button.superview];
     self.button.center = CGPointMake(self.button.center.x + d.x, self.button.center.y + d.y);
-    [g setTranslation:CGPointZero inView:self.button.superview];
+    [g setTranslation:CGPointMake(0, 0) inView:self.button.superview];
 }
 
 // mỗi giây: gắn menu vào cửa sổ game và đọc lại enb.ini nếu vừa được sửa bên ngoài
@@ -853,11 +1043,11 @@ static NSDate *iniDate(void) {
         if (!self.panel.hidden) [self refresh];
     }
     UIWindow *win = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:UIWindowScene.class]) continue;
+    for (UIScene *s in ((UIApplication *)[UIK(UIApplication) sharedApplication]).connectedScenes) {
+        if (![s isKindOfClass:UIK(UIWindowScene)]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
     }
-    if (!win) win = UIApplication.sharedApplication.windows.firstObject;
+    if (!win) win = ((UIApplication *)[UIK(UIApplication) sharedApplication]).windows.firstObject;
     if (!win) return;
     if (!self.button) [self buildInWindow:win];
     if (self.button.superview != win) { [win addSubview:self.panel]; [win addSubview:self.button]; }
