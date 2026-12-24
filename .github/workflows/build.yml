@@ -19,6 +19,13 @@ jobs:
       - name: Compile ENB.dylib
         run: |
           mkdir -p out
+          SRC_FILE=$(find . -maxdepth 3 -not -path '*/.*' -type f \( -iname "enb" -o -iname "enb.m" -o -iname "enb.mm" -o -name "*.m" -o -name "*.mm" \) | head -n 1)
+          if [ -z "$SRC_FILE" ]; then
+            echo "Không tìm thấy tệp mã nguồn. Danh sách tệp hiện có:"
+            find . -maxdepth 3 -not -path '*/.*'
+            exit 1
+          fi
+          echo "Đang biên dịch tệp: $SRC_FILE"
           xcrun -sdk iphoneos clang -arch arm64 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -miphoneos-version-min=13.0 \
@@ -27,7 +34,7 @@ jobs:
             -framework Foundation \
             -framework Metal \
             -framework QuartzCore \
-            -x objective-c ENB -o out/ENB.dylib
+            -x objective-c "$SRC_FILE" -o out/ENB.dylib
           codesign -f -s - out/ENB.dylib
 
       - name: Upload ENB.dylib Artifact
