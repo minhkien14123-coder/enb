@@ -24,17 +24,23 @@ typedef struct {
     float time, enable, sharpen, bloom, levels, saturation, exposure, vignette, grain;
     float mapL, mapR, mapT;     // khung mini map (uv), kéo xuống tới đáy màn hình
     float filmic, temperature, vibrance, aberration, ao, aoRadius, dof, dofStart, rays, flare, adapt;
+    float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .sharpen = 1.8f, .bloom = 0.067f, .levels = 1, .saturation = 1, .exposure = 1,
-    .vignette = 0.2996f, .grain = 0.0021f,
+    .enable = 1,
+    // độ nét
+    .sharpen = 1.8f, .clarity = 0.3f, .fxaa = 0.4f, .grain = 0.0f, .aberration = 0.0f,
+    // ánh sáng
+    .exposure = 1.0f, .adapt = 0.5f, .ao = 0.6f, .aoRadius = 0.7f, .bloom = 0.05f, .rays = 0.5f, .flare = 0.25f, .streak = 0.15f,
+    // màu
+    .filmic = 0.35f, .contrast = 1.04f, .gammaC = 1.0f, .shadows = 0.05f, .highlights = -0.05f, .saturation = 1.0f,
+    .vibrance = 0.15f, .temperature = 0.0f, .tealOrange = 0.15f, .levels = 1.0f, .vignette = 0.25f,
+    // cảnh xa và khung hình
+    .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
     .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
-    .filmic = 0.35f, .temperature = 0.0f, .vibrance = 0.12f, .aberration = 0.0f,
-    .ao = 0.6f, .aoRadius = 0.7f, .dof = 0.0f, .dofStart = 60.0f,
-    .rays = 0.5f, .flare = 0.25f, .adapt = 0.5f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1,
 };
 static float gFov = 55.0f;
@@ -47,6 +53,7 @@ static NSString *shaderSource(void) {
         float time; float enable; float sharpen; float bloom; float levels; float saturation; float exposure; float vignette; float grain;
         float mapL; float mapR; float mapT;
         float filmic; float temperature; float vibrance; float aberration; float ao; float aoRadius; float dof; float dofStart; float rays; float flare; float adapt;
+        float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth;
     };
@@ -128,12 +135,38 @@ static NSString *shaderSource(void) {
                     + src.sample(smp, uv + float2(0.0f, sp.y), level(0.0f)).rgb + src.sample(smp, uv - float2(0.0f, sp.y), level(0.0f)).rgb) * 0.25f;
         c = shifted + clamp((c - avg) * p.sharpen * 0.35f, float3(-0.08f), float3(0.08f));
 
+        // khử răng cưa (FXAA gọn): chỉ làm mềm chỗ có mép gắt
+        if (p.fxaa > 0.0f) {
+            float3 nw = src.sample(smp, uv + float2(-px.x, -px.y) * 0.5f, level(0.0f)).rgb;
+            float3 ne = src.sample(smp, uv + float2(px.x, -px.y) * 0.5f, level(0.0f)).rgb;
+            float3 sw = src.sample(smp, uv + float2(-px.x, px.y) * 0.5f, level(0.0f)).rgb;
+            float3 se = src.sample(smp, uv + float2(px.x, px.y) * 0.5f, level(0.0f)).rgb;
+            float lnw = luma(nw); float lne = luma(ne); float lsw = luma(sw); float lse = luma(se);
+            float range = max(max(lnw, lne), max(lsw, lse)) - min(min(lnw, lne), min(lsw, lse));
+            if (range > 0.08f) {
+                float2 dir = float2((lsw + lse) - (lnw + lne), (lnw + lsw) - (lne + lse));
+                dir = clamp(dir / (max(abs(dir.x), abs(dir.y)) + 1e-3f), float2(-1.0f), float2(1.0f)) * px;
+                float3 aa = (src.sample(smp, uv + dir * 0.5f, level(0.0f)).rgb + src.sample(smp, uv - dir * 0.5f, level(0.0f)).rgb) * 0.5f;
+                c = mix(c, aa, p.fxaa);
+            }
+        }
+        // độ trong (tương phản cục bộ)
+        if (p.clarity > 0.0f) {
+            float around = luma(src.sample(smp, uv, level(max(4.0f + bias, 1.0f))).rgb);
+            c += float3(clamp((luma(float3(base.r, base.g, base.b)) - around) * p.clarity * 0.5f, -0.08f, 0.08f));
+        }
+
         if (p.hasDepth != 0u) {
             float z = rawDepth(dep, uv, p);
             // xoá phông xa
             if (p.dof > 0.0f && !isSky(z, p)) {
                 float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
                 if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.0f * b + bias, 0.0f))).rgb, saturate(b * 2.0f));
+            }
+            if (p.fog > 0.0f && !isSky(z, p)) {
+                float far = max(linDepth(z, p) - p.fogStart, 0.0f);
+                float3 skyColor = src.sample(smp, float2(uv.x, 0.08f), level(max(6.0f + bias, 1.0f))).rgb;
+                c = mix(c, skyColor, p.fog * (1.0f - exp(-far / 180.0f)));
             }
             if (p.ao > 0.0f) {
                 float o = occlusion(dep, uv, float2(gid), p.vpW / p.vpH, p);
@@ -148,6 +181,16 @@ static NSString *shaderSource(void) {
             glow += s * saturate((luma(s) - 0.55f) * 2.2f);
         }
         c += glow * (p.bloom * 2.0f) * (1.0f - saturate(c));
+
+        // vệt sáng ngang kiểu ống kính điện ảnh
+        if (p.streak > 0.0f) {
+            float3 st = float3(0.0f);
+            for (int i = -6; i <= 6; ++i) {
+                float3 s = src.sample(smp, uv + float2(float(i) * 0.012f / aspect * 2.0f, 0.0f), level(max(3.0f + bias, 1.0f))).rgb;
+                st += s * (saturate((luma(s) - 0.75f) * 4.0f) * (1.0f - abs(float(i)) / 7.0f));
+            }
+            c += st * float3(0.45f, 0.65f, 1.0f) * (0.12f * p.streak) * (1.0f - saturate(c));
+        }
 
         // tia nắng và lóa ống kính, chỉ khi thấy mặt trời (trời âm u thì sunK = 0)
         if (p.hasDepth != 0u && p.sunK > 0.01f) {
@@ -191,6 +234,12 @@ static NSString *shaderSource(void) {
         float3 lv = saturate((c - inBlack) / (inWhite - inBlack));
         c = mix(saturate(c), lv, p.levels);
 
+        c = saturate((c - 0.5f) * p.contrast + 0.5f);
+        c = pow(max(c, float3(0.0f)), float3(1.0f / p.gammaC));
+        float lm = luma(c);
+        c += float3(p.shadows * 0.25f * (1.0f - lm) * (1.0f - lm) + p.highlights * 0.25f * lm * lm) * (c * (1.0f - c) + 0.15f);
+        // bóng ngả xanh ngọc, vùng sáng ngả cam (tông phim)
+        c += (float3(-0.05f, 0.015f, 0.05f) * (1.0f - smoothstep(0.1f, 0.55f, lm)) + float3(0.05f, 0.012f, -0.045f) * smoothstep(0.45f, 0.95f, lm)) * p.tealOrange;
         c *= float3(1.0f + 0.10f * p.temperature, 1.0f, 1.0f - 0.10f * p.temperature);   // ấm / lạnh
         float mx = max(c.x, max(c.y, c.z));
         float sat = mx - min(c.x, min(c.y, c.z));
@@ -199,6 +248,7 @@ static NSString *shaderSource(void) {
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * 2.0f;
+        if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
         dst.write(float4(saturate(c), base.a), gid);
     }
 
@@ -267,9 +317,27 @@ static BOOL gMapUserX;    // người dùng tự đặt mapleft/mapright thì gi
 // mini map của game co theo chiều cao màn hình: quy đổi số đo (máy tỉ lệ 2796x1290) sang tỉ lệ đang chạy
 static float mapScale(float aspect) { return gMapUserX ? 1.0f : (2796.0f / 1290.0f) / aspect; }
 
+static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay về mặc định trước
+
+// 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh
+static void applyPreset(int n) {
+    if (n == 2) { gCfg.filmic = 0.55f; gCfg.tealOrange = 0.6f; gCfg.contrast = 1.08f; gCfg.vignette = 0.38f; gCfg.streak = 0.4f; gCfg.saturation = 0.95f; }
+    else if (n == 3) { gCfg.vibrance = 0.35f; gCfg.saturation = 1.1f; gCfg.clarity = 0.35f; gCfg.contrast = 1.05f; }
+    else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
+}
+
 static void reloadConfig(void) {
+    gCfg = gDefault;
+    gFov = 55.0f;
+    gMapUserX = NO;
     NSString *t = [NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
                                             encoding:NSUTF8StringEncoding error:nil];
+    // preset đọc trước để các dòng khác luôn đè lên được
+    for (NSString *line in [t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
+        if (kv.count == 2 && [[kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString isEqualToString:@"preset"])
+            applyPreset(kv[1].intValue);
+    }
     for (NSString *line in [t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
         if (kv.count != 2) continue;
@@ -295,6 +363,17 @@ static void reloadConfig(void) {
         else if ([k isEqualToString:@"flare"]) gCfg.flare = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"adapt"]) gCfg.adapt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"fov"]) gFov = clampf(v, 20, 110);
+        else if ([k isEqualToString:@"fxaa"]) gCfg.fxaa = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"clarity"]) gCfg.clarity = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"streak"]) gCfg.streak = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"fog"]) gCfg.fog = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"fogstart"]) gCfg.fogStart = clampf(v, 5.0f, 500.0f);
+        else if ([k isEqualToString:@"contrast"]) gCfg.contrast = clampf(v, 0.7f, 1.5f);
+        else if ([k isEqualToString:@"gamma"]) gCfg.gammaC = clampf(v, 0.6f, 1.6f);
+        else if ([k isEqualToString:@"shadows"]) gCfg.shadows = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"highlights"]) gCfg.highlights = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"tealorange"]) gCfg.tealOrange = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"letterbox"]) gCfg.letterbox = clampf(v, 0.0f, 0.15f);
         else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"maptop"]) { gCfg.mapT = v;  }
@@ -590,6 +669,7 @@ static void install(void) {
     for (int i = 0; i < 3; i++)
         gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 2 * sizeof(float) options:MTLResourceStorageModeShared];
     gNoDepth = makeTex(MTLPixelFormatDepth32Float, 1, 1, MTLTextureUsageShaderRead, NO);   // dùng khi chưa có depth (menu)
+    gDefault = gCfg;
     reloadConfig();
     id<MTLCommandBuffer> cb = [[gDev newCommandQueue] commandBuffer];
     Class k = object_getClass(cb);
