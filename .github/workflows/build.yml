@@ -19,25 +19,15 @@ jobs:
       - name: Compile ENB.dylib
         run: |
           mkdir -p out
-          SRC_FILE=$(find . -maxdepth 3 -iname "enb.mm" -o -iname "enb.m" -o -iname "enb.cpp" | head -n 1)
-          if [ -z "$SRC_FILE" ]; then
-            echo "Không tìm thấy tệp enb. Danh sách tệp hiện có:"
-            find . -maxdepth 3 -not -path '*/.*'
-            exit 1
-          fi
-          echo "Đang biên dịch tệp: $SRC_FILE"
-          xcrun -sdk iphoneos clang++ -arch arm64 \
+          xcrun -sdk iphoneos clang -arch arm64 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -miphoneos-version-min=13.0 \
-            -std=c++17 -fobjc-arc -O2 -dynamiclib \
+            -fobjc-arc -O2 -dynamiclib \
             -install_name @rpath/ENB.dylib \
             -framework Foundation \
-            -framework UIKit \
             -framework Metal \
-            -framework MetalKit \
             -framework QuartzCore \
-            -framework CoreGraphics \
-            "$SRC_FILE" -o out/ENB.dylib
+            -x objective-c ENB -o out/ENB.dylib
           codesign -f -s - out/ENB.dylib
 
       - name: Upload ENB.dylib Artifact
