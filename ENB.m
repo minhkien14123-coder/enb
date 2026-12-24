@@ -1,4 +1,5 @@
-// ENB.m v4 (hết chấm li ti, làm nét mới, không tự giảm đồ hoạ, menu mới; thêm CAS, HDR, AgX, halation, bleach, technicolor, trời, nắng toả; menu mới): hậu kỳ kiểu ENB PC (SSAO, tia nắng, lóa ống kính, tự chỉnh sáng, tone điện ảnh, xoá phông xa, bloom, làm nét...) cho game Metal/iOS (ARM64).
+// ENB.m v5 – PC-style visual suite: CAS sharpening, FXAA, deband, SSAO/GI, HDR, AgX, filmic tone, bloom, sun rays, lens flare, sky grade, depth effects.
+// Thermal safety: ENB does not lower its own effect settings when hot. iOS/game thermal protection remains enabled and cannot safely be disabled here.
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
 // Build: -fobjc-arc, framework Foundation UIKit Metal QuartzCore
 // Chỉnh lúc đang chơi: nút ENB trên màn hình (kéo để dời chỗ), hoặc Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
@@ -471,8 +472,8 @@ static void applyPreset(int n) {
     else if (n == 3) { gCfg.vibrance = 0.35f; gCfg.saturation = 1.1f; gCfg.clarity = 0.35f; gCfg.contrast = 1.05f; }
     else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
     else if (n == 5) { gCfg.sharpen = 0.5f; gCfg.cas = 0.6f; gCfg.hdr = 0.4f; gCfg.halation = 0.25f; gCfg.skyBoost = 0.5f; gCfg.sunGlow = 0.5f; gCfg.agx = 0.25f; gCfg.ao = 0.55f; gCfg.bloom = 0.09f; }
-    else if (n == 6) { gCfg.sharpen = 0.6f; gCfg.cas = 0.55f; gCfg.clarity = 0.2f; gCfg.fxaa = 0.35f; gCfg.exposure = 1.03f; gCfg.adapt = 0.35f; gCfg.contrast = 1.06f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.08f; gCfg.highlights = -0.18f; gCfg.hdr = 0.3f; gCfg.agx = 0.15f; gCfg.filmic = 0.3f; gCfg.saturation = 1.04f; gCfg.vibrance = 0.18f; gCfg.temperature = 0.12f; gCfg.tealOrange = 0.12f; gCfg.levels = 0.4f; gCfg.ao = 0.6f; gCfg.aoRadius = 0.9f; gCfg.gi = 0.35f; gCfg.bloom = 0.09f; gCfg.rays = 0.8f; gCfg.flare = 0.1f; gCfg.streak = 0.05f; gCfg.sunGlow = 0.45f; gCfg.halation = 0.12f; gCfg.skyBoost = 0.55f; gCfg.bleach = 0.0f; gCfg.technicolor = 0.08f; gCfg.vignette = 0.12f; gCfg.grain = 0.0f; gCfg.deband = 0.5f; gCfg.nightBright = 0.15f; gCfg.nightBloom = 0.35f; }   // kiểu QuantV
-    else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.8f; gCfg.cas = 0.8f; gCfg.clarity = 0.35f; gCfg.fxaa = 0.2f; gCfg.deband = 0.2f; }   // siêu nét
+    else if (n == 6) { gCfg.sharpen = 0.95f; gCfg.cas = 0.68f; gCfg.clarity = 0.22f; gCfg.fxaa = 0.18f; gCfg.exposure = 1.02f; gCfg.adapt = 0.30f; gCfg.contrast = 1.04f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.08f; gCfg.highlights = -0.16f; gCfg.hdr = 0.28f; gCfg.agx = 0.18f; gCfg.filmic = 0.24f; gCfg.saturation = 1.02f; gCfg.vibrance = 0.12f; gCfg.temperature = 0.06f; gCfg.tealOrange = 0.06f; gCfg.levels = 0.35f; gCfg.ao = 0.48f; gCfg.aoRadius = 0.85f; gCfg.gi = 0.18f; gCfg.bloom = 0.065f; gCfg.rays = 0.55f; gCfg.flare = 0.08f; gCfg.streak = 0.0f; gCfg.sunGlow = 0.28f; gCfg.halation = 0.06f; gCfg.skyBoost = 0.35f; gCfg.bleach = 0.0f; gCfg.technicolor = 0.0f; gCfg.vignette = 0.08f; gCfg.grain = 0.0f; gCfg.deband = 0.42f; gCfg.nightBright = 0.12f; gCfg.nightBloom = 0.22f; }   // kiểu QuantV
+    else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.15f; gCfg.cas = 0.78f; gCfg.clarity = 0.28f; gCfg.fxaa = 0.12f; gCfg.deband = 0.38f; }   // PC crisp: nét rõ, hạn chế viền giả
 }
 
 static void applyText(NSString *t) {
@@ -1073,16 +1074,24 @@ static float neutral(int i) {
 
     CGFloat x = MAX(8, win.bounds.size.width - W - MAX(8, win.safeAreaInsets.right));
     self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake(x, (win.bounds.size.height - H) / 2, W, H)];
-    self.panel.backgroundColor = [UIK(UIColor) colorWithRed:0.05 green:0.07 blue:0.11 alpha:0.92];
-    self.panel.layer.cornerRadius = 18;
-    self.panel.clipsToBounds = YES;
+    self.panel.backgroundColor = [UIK(UIColor) colorWithRed:0.025 green:0.045 blue:0.075 alpha:0.96];
+    self.panel.layer.cornerRadius = 20;
+    self.panel.layer.borderWidth = 1.0;
+    self.panel.layer.borderColor = [[self mint:0.42] CGColor];
+    self.panel.layer.shadowColor = [UIK(UIColor) blackColor].CGColor;
+    self.panel.layer.shadowOpacity = 0.32;
+    self.panel.layer.shadowRadius = 18;
+    self.panel.layer.shadowOffset = CGSizeMake(0, 8);
+    self.panel.clipsToBounds = NO;
     self.panel.hidden = YES;
 
-    self.info = [self label:@"ENB" frame:CGRectMake(14, 8, W - 190, 22)];
-    self.info.font = [UIK(UIFont) boldSystemFontOfSize:16];
+    self.info = [self label:@"ENB  •  PC VISUAL" frame:CGRectMake(14, 8, W - 190, 22)];
+    self.info.font = [UIK(UIFont) boldSystemFontOfSize:15];
     self.hint = [self label:@"" frame:CGRectMake(14, 30, W - 28, 16)];
     self.hint.font = [UIK(UIFont) systemFontOfSize:11];
     self.hint.textColor = [self mint:1];
+    self.hint.numberOfLines = 1;
+    self.hint.adjustsFontSizeToFitWidth = YES;
     self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(W - 106, 6, 51, 31)];
     self.power.onTintColor = [self mint:0.8];
     [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
@@ -1114,8 +1123,10 @@ static float neutral(int i) {
     for (int i = 0; i < ITEM_N; i++) {
         int t = kItems[i].cat + 1;
         UIView *card = [[UIK(UIView) alloc] initWithFrame:CGRectMake(0, rows[t], rw, 76)];
-        card.backgroundColor = [UIK(UIColor) colorWithWhite:1 alpha:0.06];
-        card.layer.cornerRadius = 12;
+        card.backgroundColor = [UIK(UIColor) colorWithRed:0.10 green:0.14 blue:0.19 alpha:0.92];
+        card.layer.cornerRadius = 13;
+        card.layer.borderWidth = 0.6;
+        card.layer.borderColor = [[self mint:0.16] CGColor];
         rows[t] += 82;
         [self.pages[t] addSubview:card];
         [card addSubview:[self label:@(kItems[i].title) frame:CGRectMake(12, 6, rw - 150, 30)]];
@@ -1147,7 +1158,7 @@ static float neutral(int i) {
         [self.switches addObject:sw];
     }
 
-    NSArray<NSString *> *names = @[@"Đẹp tự nhiên", @"Điện ảnh", @"Rực rỡ", @"Mưa lạnh", @"Giống PC", @"Kiểu QuantV", @"Siêu nét"];
+    NSArray<NSString *> *names = @[@"Tự nhiên", @"Điện ảnh", @"Sống động", @"Mưa lạnh", @"PC Real", @"QuantV", @"PC Crisp"];
     for (int i = 0; i < 7; i++) {
         UIButton *b = [self buttonTitle:names[i] frame:CGRectMake((i % 2) * (rw / 2 + 3), (i / 2) * 52, rw / 2 - 3, 46) action:@selector(preset:)];
         b.tag = i + 1;
@@ -1179,10 +1190,11 @@ static float neutral(int i) {
     double fps = at > 0 ? (gFrame - last) / (now - at) : 0;
     last = gFrame; at = now;
     self.info.text = [NSString stringWithFormat:@"ENB  %.0f FPS", fps];
+    // Chỉ đọc trạng thái nhiệt để hiển thị; tuyệt đối không can thiệp thermal throttling của iOS.
     BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
     self.hint.text = !self.power.on ? @"ENB đang tắt" : !gWorking ? @"ENB chưa xử lý được khung hình"
         : !gHasDepth ? @"Không có depth: bóng, tia nắng, xoá phông chưa chạy"
-        : hot ? @"Máy đang nóng (vẫn giữ nguyên đồ hoạ)" : @"Đang chạy đủ hiệu ứng";
+        : hot ? @"Máy nóng: ENB không tự hạ hiệu ứng • iOS vẫn bảo vệ nhiệt" : @"Đang chạy • PC visual suite";
 }
 
 - (NSString *)format:(int)i {
