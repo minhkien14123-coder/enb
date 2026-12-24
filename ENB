@@ -1,0 +1,597 @@
+// ENB.m v2: hậu kỳ kiểu ENB PC (SSAO, tia nắng, lóa ống kính, tự chỉnh sáng, tone điện ảnh, xoá phông xa, bloom, làm nét...) cho game Metal/iOS (ARM64).
+// Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
+// Build: -fobjc-arc, framework Foundation Metal QuartzCore
+// Chỉnh lúc đang chơi: Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <objc/runtime.h>
+#import <os/lock.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+#define SSR_ASSUME_REVERSED_Z 1
+#define SSR_MIN_SCENE_DRAWS   40
+#define SSR_MAX_CAND          16
+#define SSR_KEEP_FRAMES       6
+#define PROBE_W 96
+#define PROBE_H 54
+
+// Phải khớp 100% với struct Params trong shader.
+typedef struct {
+    float time, enable, sharpen, bloom, levels, saturation, exposure, vignette, grain;
+    float mapL, mapR, mapT;     // khung mini map (uv), kéo xuống tới đáy màn hình
+    float filmic, temperature, vibrance, aberration, ao, aoRadius, dof, dofStart, rays, flare, adapt;
+    float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
+    uint32_t reversedZ, hasDepth;
+} ENBParams;
+
+static ENBParams gCfg = {
+    .enable = 1, .sharpen = 1.0f, .bloom = 0.067f, .levels = 1, .saturation = 1, .exposure = 1,
+    .vignette = 0.2996f, .grain = 0.0021f,
+    .mapL = 0.06f, .mapR = 0.29f, .mapT = 0.775f,
+    .filmic = 0.35f, .temperature = 0.0f, .vibrance = 0.12f, .aberration = 0.0012f,
+    .ao = 0.6f, .aoRadius = 0.7f, .dof = 0.0f, .dofStart = 60.0f,
+    .rays = 0.5f, .flare = 0.25f, .adapt = 0.5f,
+    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1,
+};
+static float gFov = 55.0f;
+
+#define ENB_MSL(...) @#__VA_ARGS__
+
+static NSString *shaderSource(void) {
+    return [@"#include <metal_stdlib>\nusing namespace metal;\n" stringByAppendingString:ENB_MSL(
+    struct Params {
+        float time; float enable; float sharpen; float bloom; float levels; float saturation; float exposure; float vignette; float grain;
+        float mapL; float mapR; float mapT;
+        float filmic; float temperature; float vibrance; float aberration; float ao; float aoRadius; float dof; float dofStart; float rays; float flare; float adapt;
+        float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
+        uint reversedZ; uint hasDepth;
+    };
+    constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+
+    float luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
+    float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
+        float2 vp = float2(p.vpW, p.vpH);
+        return d.read(uint2(clamp(uv * vp, float2(0.0f), vp - 1.0f)));
+    }
+    bool isSky(float z, constant Params &p) {
+        return (p.reversedZ != 0u) ? (z <= 1e-6f) : (z >= 0.999999f);
+    }
+    float linDepth(float z, constant Params &p) {
+        float zz = (p.reversedZ != 0u) ? (1.0f - z) : z;
+        return (p.nearZ * p.farZ) / max(p.farZ - zz * (p.farZ - p.nearZ), 1e-5f);
+    }
+    float3 posAt(depth2d<float, access::read> d, float2 uv, float aspect, constant Params &p) {
+        float L = linDepth(rawDepth(d, uv, p), p);
+        float2 n = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+        return float3(n.x * p.tanHalfFovY * aspect * L, n.y * p.tanHalfFovY * L, -L);
+    }
+
+    // SSAO: điểm xung quanh nhô lên trên mặt đang xét thì che bớt ánh sáng
+    float occlusion(depth2d<float, access::read> dep, float2 uv, float2 gp, float aspect, constant Params &p) {
+        float z = rawDepth(dep, uv, p);
+        if (isSky(z, p)) return 0.0f;
+        float3 P = posAt(dep, uv, aspect, p);
+        float L = -P.z;
+        if (L > 60.0f) return 0.0f;
+        float2 e = 1.5f / float2(p.vpW, p.vpH);
+        float3 r = posAt(dep, uv + float2(e.x, 0.0f), aspect, p) - P;
+        float3 l = P - posAt(dep, uv - float2(e.x, 0.0f), aspect, p);
+        float3 d = posAt(dep, uv + float2(0.0f, e.y), aspect, p) - P;
+        float3 u = P - posAt(dep, uv - float2(0.0f, e.y), aspect, p);
+        float3 dx = (abs(r.z) < abs(l.z)) ? r : l;
+        float3 dy = (abs(d.z) < abs(u.z)) ? d : u;
+        float3 N = cross(dy, dx);
+        float nl = length(N);
+        if (nl < 1e-10f) return 0.0f;
+        N /= nl;
+        if (dot(N, P) > 0.0f) N = -N;
+        float rad = min(p.aoRadius / (L * p.tanHalfFovY * 2.0f), 0.08f);
+        float spin = fract(52.9829189f * fract(dot(gp, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
+        float sum = 0.0f;
+        for (int i = 0; i < 8; ++i) {
+            float t = (float(i) + 0.5f) / 8.0f;
+            float ang = spin + float(i) * 2.39996f;
+            float3 v = posAt(dep, uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t), aspect, p) - P;
+            float len = length(v);
+            sum += max(dot(N, v) / (len + 1e-4f) - 0.12f, 0.0f) * (1.0f - smoothstep(p.aoRadius, p.aoRadius * 2.0f, len));
+        }
+        return saturate(sum * 0.28f) * (1.0f - smoothstep(30.0f, 60.0f, L));
+    }
+
+    kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
+                    texture2d<float, access::write> dst  [[texture(1)]],
+                    depth2d<float, access::read>    dep  [[texture(2)]],
+                    constant Params &p                   [[buffer(0)]],
+                    uint2 gid                            [[thread_position_in_grid]])
+    {
+        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+        float2 size = float2(src.get_width(), src.get_height());
+        float aspect = size.x / size.y;
+        float2 px = 1.0f / size;
+        float2 uv = (float2(gid) + 0.5f) * px;
+        if (uv.x > p.mapL && uv.x < p.mapR && uv.y > p.mapT) return;   // chừa mini map
+        float4 base = src.read(gid);
+        float3 c = float3(base.r, base.g, base.b);
+        float2 q = (uv - float2(0.5f)) * 2.0f;
+
+        // quang sai màu: chỉ lệch ở gần mép
+        float2 off = q * dot(q, q) * p.aberration;
+        float3 shifted = float3(src.sample(smp, uv - off, level(0.0f)).r, c.y, src.sample(smp, uv + off, level(0.0f)).b);
+
+        float3 avg = (src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb + src.sample(smp, uv - float2(px.x, 0.0f), level(0.0f)).rgb
+                    + src.sample(smp, uv + float2(0.0f, px.y), level(0.0f)).rgb + src.sample(smp, uv - float2(0.0f, px.y), level(0.0f)).rgb) * 0.25f;
+        c = shifted + clamp((c - avg) * p.sharpen * 0.35f, float3(-0.08f), float3(0.08f));
+
+        if (p.hasDepth != 0u) {
+            float z = rawDepth(dep, uv, p);
+            // xoá phông xa
+            if (p.dof > 0.0f && !isSky(z, p)) {
+                float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
+                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(2.0f * b)).rgb, saturate(b * 2.0f));
+            }
+            if (p.ao > 0.0f) {
+                float o = occlusion(dep, uv, float2(gid), aspect, p);
+                c *= 1.0f - p.ao * o * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));   // chỗ đang sáng gắt ít bị tối
+            }
+        }
+
+        // bloom nhiều tầng như ENB: lấy từ các mip nhỏ dần
+        float3 glow = float3(0.0f);
+        for (int i = 3; i <= 6; ++i) {
+            float3 s = src.sample(smp, uv, level(float(i))).rgb;
+            glow += s * saturate((luma(s) - 0.55f) * 2.2f);
+        }
+        c += glow * (p.bloom * 2.0f) * (1.0f - saturate(c));
+
+        // tia nắng và lóa ống kính, chỉ khi thấy mặt trời (trời âm u thì sunK = 0)
+        if (p.hasDepth != 0u && p.sunK > 0.01f) {
+            float2 sun = float2(p.sunX, p.sunY);
+            float2 toSun = sun - uv;
+            float dist = length(float2(toSun.x * aspect, toSun.y));
+            if (p.rays > 0.0f && dist < 1.2f) {
+                float jit = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f))));
+                float acc = 0.0f;
+                float w = 1.0f;
+                for (int i = 0; i < 20; ++i) {
+                    float2 s = uv + toSun * ((float(i) + jit) / 20.0f);
+                    if (isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(2.0f)).rgb) - 0.7f) * 3.0f);
+                    w *= 0.92f;
+                }
+                c += float3(1.0f, 0.90f, 0.72f) * (acc * 0.09f * p.rays * p.sunK * (1.0f - smoothstep(0.3f, 1.2f, dist))) * (1.0f - saturate(c));
+            }
+            if (p.flare > 0.0f && isSky(rawDepth(dep, sun, p), p)) {
+                float3 f = float3(0.0f);
+                for (int i = 0; i < 4; ++i) {
+                    float k = 0.35f + 0.42f * float(i);
+                    float2 d = uv - (sun + (float2(0.5f) - sun) * (k * 1.6f));
+                    float rr = 0.025f + 0.018f * float(i);
+                    float disc = 1.0f - smoothstep(rr * 0.6f, rr, length(float2(d.x * aspect, d.y)));
+                    f += float3(0.5f + 0.12f * float(i), 0.7f, 1.0f - 0.14f * float(i)) * disc;
+                }
+                c += f * (0.12f * p.flare * p.sunK);
+            }
+        }
+
+        c *= p.exposure * p.autoExp;
+
+        // tone điện ảnh (đường cong ACES), pha theo filmic
+        float3 lin = saturate(c) * saturate(c) * 0.6f;
+        float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
+        float3 film = float3(sqrt(saturate(aces.x / 0.673f)), sqrt(saturate(aces.y / 0.673f)), sqrt(saturate(aces.z / 0.673f)));
+        c = mix(c, film, p.filmic);
+
+        float3 inBlack = float3(0.0314f, 0.0353f, 0.0392f);
+        float3 inWhite = float3(0.9568f, 0.9353f, 0.9137f);
+        float3 lv = saturate((c - inBlack) / (inWhite - inBlack));
+        c = mix(saturate(c), lv, p.levels);
+
+        c *= float3(1.0f + 0.10f * p.temperature, 1.0f, 1.0f - 0.10f * p.temperature);   // ấm / lạnh
+        float mx = max(c.x, max(c.y, c.z));
+        float sat = mx - min(c.x, min(c.y, c.z));
+        c = mix(float3(luma(c)), c, p.saturation * (1.0f + p.vibrance * (1.0f - sat)));   // vibrance: màu nhạt được đẩy nhiều hơn
+
+        c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
+        float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
+        c += (n - 0.5f) * p.grain * 2.0f;
+        dst.write(float4(saturate(c), base.a), gid);
+    }
+
+    // lưới 96x54: độ sáng trung bình (tự chỉnh sáng) và phần trời rất sáng (tìm mặt trời)
+    kernel void enb_probe(texture2d<float, access::sample> src [[texture(0)]],
+                          depth2d<float, access::read>    dep  [[texture(2)]],
+                          constant Params &p                   [[buffer(0)]],
+                          device float *out                    [[buffer(1)]],
+                          uint2 gid                            [[thread_position_in_grid]])
+    {
+        if (gid.x >= 96u || gid.y >= 54u) return;
+        float2 uv = (float2(gid) + 0.5f) / float2(96.0f, 54.0f);
+        float l = luma(src.sample(smp, uv, level(3.0f)).rgb);
+        float sun = 0.0f;
+        if (p.hasDepth != 0u && isSky(rawDepth(dep, uv, p), p)) sun = max(l - 0.90f, 0.0f);
+        out[gid.y * 96u + gid.x] = l;
+        out[96u * 54u + gid.y * 96u + gid.x] = sun;
+    }
+    )];
+}
+
+typedef struct {
+    __unsafe_unretained id<MTLTexture> key;
+    uint32_t draws;
+    float vpW, vpH;
+    BOOL rev;
+} CandInfo;
+
+static id<MTLDevice>               gDev;
+static id<MTLComputePipelineState> gPSO, gProbe;
+static id<MTLBuffer>               gProbeBuf[3];
+static id<MTLTexture>              gScratch, gDepthCopy, gNoDepth, gSnap, gLast;
+static id<MTLTexture>              gCandTex[SSR_MAX_CAND];
+static CandInfo                    gCand[SSR_MAX_CAND], gSnapInfo, gLastInfo;
+static int                         gCandCount;
+static uint32_t                    gGen = 1, gDrawW, gDrawH, gFrame, gLastFrame;
+static os_unfair_lock              gLock = OS_UNFAIR_LOCK_INIT;
+static BOOL                        gHooked, gEncoderHooked, gSawDraws;
+static char                        kDrawKey;
+static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1;
+
+static __thread __unsafe_unretained id tEnc;
+static __thread int      tSlot;
+static __thread uint32_t tGen;
+
+static NSString *docDir(void) {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+static void ENBLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void ENBLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSLog(@"[ENB] %@", msg);
+    FILE *f = fopen([docDir() stringByAppendingPathComponent:@"enb.log"].fileSystemRepresentation, "a");
+    if (f) { fprintf(f, "%s\n", msg.UTF8String); fclose(f); }
+}
+
+#pragma mark - Cấu hình
+
+static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)); }
+
+static void reloadConfig(void) {
+    NSString *t = [NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
+                                            encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *line in [t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
+        if (kv.count != 2) continue;
+        NSString *k = [kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+        float v = kv[1].floatValue;
+        if ([k isEqualToString:@"enable"]) gCfg.enable = v > 0.5f;
+        else if ([k isEqualToString:@"sharpen"]) gCfg.sharpen = clampf(v, 0, 3);
+        else if ([k isEqualToString:@"bloom"]) gCfg.bloom = clampf(v, 0, 1);
+        else if ([k isEqualToString:@"levels"]) gCfg.levels = clampf(v, 0, 1);
+        else if ([k isEqualToString:@"saturation"]) gCfg.saturation = clampf(v, 0, 2);
+        else if ([k isEqualToString:@"exposure"]) gCfg.exposure = clampf(v, 0.3f, 2);
+        else if ([k isEqualToString:@"vignette"]) gCfg.vignette = clampf(v, 0, 1);
+        else if ([k isEqualToString:@"grain"]) gCfg.grain = clampf(v, 0, 0.05f);
+        else if ([k isEqualToString:@"filmic"]) gCfg.filmic = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"temperature"]) gCfg.temperature = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"vibrance"]) gCfg.vibrance = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"aberration"]) gCfg.aberration = clampf(v, 0.0f, 0.01f);
+        else if ([k isEqualToString:@"ao"]) gCfg.ao = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"aoradius"]) gCfg.aoRadius = clampf(v, 0.1f, 3.0f);
+        else if ([k isEqualToString:@"dof"]) gCfg.dof = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dofstart"]) gCfg.dofStart = clampf(v, 5.0f, 500.0f);
+        else if ([k isEqualToString:@"rays"]) gCfg.rays = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"flare"]) gCfg.flare = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"adapt"]) gCfg.adapt = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"fov"]) gFov = clampf(v, 20, 110);
+        else if ([k isEqualToString:@"mapleft"]) gCfg.mapL = v;
+        else if ([k isEqualToString:@"mapright"]) gCfg.mapR = v;
+        else if ([k isEqualToString:@"maptop"]) gCfg.mapT = v;
+    }
+}
+
+#pragma mark - Bắt depth, chọn depth
+
+static BOOL swizzle(Class cls, SEL sel, IMP imp, IMP *orig) {
+    if (*orig) return YES;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    IMP old = method_getImplementation(m);
+    if (old == imp) return YES;
+    *orig = old;
+    class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
+    return YES;
+}
+
+static id<MTLTexture> makeTex(MTLPixelFormat f, NSUInteger w, NSUInteger h, MTLTextureUsage use, BOOL mips) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:mips];
+    td.usage = use;
+    td.storageMode = MTLStorageModePrivate;
+    return [gDev newTextureWithDescriptor:td];
+}
+
+static BOOL sameShape(id<MTLTexture> t, id<MTLTexture> u) {
+    return t && u && t.width == u.width && t.height == u.height && t.pixelFormat == u.pixelFormat;
+}
+
+static BOOL copyDepth(id<MTLCommandBuffer> cb, id<MTLTexture> from, id<MTLTexture> __strong *to) {
+    if (!sameShape(from, *to)) *to = makeTex(from.pixelFormat, from.width, from.height, MTLTextureUsageShaderRead, NO);
+    if (!*to) return NO;
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromTexture:from toTexture:*to];
+    [b endEncoding];
+    return b != nil;
+}
+
+#pragma mark - Đếm draw và viewport
+
+static inline void countDraw(__unsafe_unretained id enc) {
+    if (enc == tEnc && tGen == gGen) gCand[tSlot].draws++;
+}
+
+static void (*o_dp)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger);
+static void h_dp(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n) { countDraw(s); o_dp(s, c, t, a, n); }
+static void (*o_dpi)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger);
+static void h_dpi(id s, SEL c, MTLPrimitiveType t, NSUInteger a, NSUInteger n, NSUInteger i) { countDraw(s); o_dpi(s, c, t, a, n, i); }
+static void (*o_di)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger);
+static void h_di(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id b, NSUInteger o) { countDraw(s); o_di(s, c, t, n, it, b, o); }
+static void (*o_dii)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger);
+static void h_dii(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id b, NSUInteger o, NSUInteger i) { countDraw(s); o_dii(s, c, t, n, it, b, o, i); }
+static void (*o_diib)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger, NSInteger, NSUInteger);
+static void h_diib(id s, SEL c, MTLPrimitiveType t, NSUInteger n, MTLIndexType it, id b, NSUInteger o, NSUInteger i, NSInteger bv, NSUInteger bi) {
+    countDraw(s); o_diib(s, c, t, n, it, b, o, i, bv, bi);
+}
+static void (*o_vp)(id, SEL, MTLViewport);
+static void h_vp(id s, SEL c, MTLViewport v) {
+    if (s == tEnc && tGen == gGen) {
+        // scaling / dynamic resolution: cảnh chỉ vẽ vào một phần depth texture
+        if (v.originX < 1 && v.originY < 1 && v.width > gCand[tSlot].vpW) {
+            gCand[tSlot].vpW = v.width;
+            gCand[tSlot].vpH = fabs(v.height);
+        }
+    }
+    o_vp(s, c, v);
+}
+
+static void hookEncoder(id enc) {
+    Class k = object_getClass(enc);
+    swizzle(k, @selector(drawPrimitives:vertexStart:vertexCount:), (IMP)h_dp, (IMP *)&o_dp);
+    swizzle(k, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:), (IMP)h_dpi, (IMP *)&o_dpi);
+    swizzle(k, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:), (IMP)h_di, (IMP *)&o_di);
+    swizzle(k, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:), (IMP)h_dii, (IMP *)&o_dii);
+    swizzle(k, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:), (IMP)h_diib, (IMP *)&o_diib);
+    swizzle(k, @selector(setViewport:), (IMP)h_vp, (IMP *)&o_vp);
+}
+
+static id (*o_rce)(id, SEL, MTLRenderPassDescriptor *);
+static id h_rce(id self, SEL _c, MTLRenderPassDescriptor *d) {
+    MTLRenderPassDepthAttachmentDescriptor *da = d.depthAttachment;
+    id<MTLTexture> t = da.texture;
+    int slot = -1;
+    if (t && gDrawW && gDrawH && t.textureType == MTLTextureType2D && t.storageMode != MTLStorageModeMemoryless &&
+        (t.pixelFormat == MTLPixelFormatDepth32Float || t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ||
+         t.pixelFormat == MTLPixelFormatDepth16Unorm)) {
+        double sc = (double)t.width / gDrawW;
+        double ar = ((double)t.width / t.height) / ((double)gDrawW / gDrawH);
+        if (sc >= 0.2 && sc <= 4.0 && fabs(ar - 1.0) < 0.12) {
+            if (da.storeAction == MTLStoreActionDontCare) da.storeAction = MTLStoreActionStore;
+            os_unfair_lock_lock(&gLock);
+            for (int i = 0; i < gCandCount; i++) if (gCand[i].key == t) { slot = i; break; }
+            if (slot < 0 && gCandCount < SSR_MAX_CAND) {
+                slot = gCandCount++;
+                gCandTex[slot] = t;
+                gCand[slot] = (CandInfo){ .key = t, .rev = SSR_ASSUME_REVERSED_Z };
+            }
+            if (slot >= 0 && da.loadAction == MTLLoadActionClear) {
+                // Điện thoại / menu 3D hay xoá lại depth của cảnh: chụp lại trước khi mất.
+                if (gCand[slot].draws >= SSR_MIN_SCENE_DRAWS && gCand[slot].draws > gSnapInfo.draws &&
+                    copyDepth(self, t, &gSnap)) gSnapInfo = gCand[slot];
+                gCand[slot].draws = 0;
+                gCand[slot].vpW = gCand[slot].vpH = 0;
+                gCand[slot].rev = da.clearDepth < 0.5;
+            }
+            os_unfair_lock_unlock(&gLock);
+        }
+    }
+    id enc = o_rce(self, _c, d);
+    if (enc && !gEncoderHooked) { hookEncoder(enc); gEncoderHooked = YES; }
+    tEnc = slot >= 0 ? enc : nil;
+    tSlot = slot >= 0 ? slot : 0;
+    tGen = gGen;
+    return enc;
+}
+
+static int chooseDepth(void) {
+    int best = -1, prev = -1;
+    double bestScore = -1;
+    for (int i = 0; i < gCandCount; i++) {
+        id<MTLTexture> t = gCandTex[i];
+        // số draw là chính; nếu bằng nhau thì ưu tiên 32-bit và kích thước lớn
+        double score = gCand[i].draws * 1e9 + (t.pixelFormat != MTLPixelFormatDepth16Unorm ? 5e8 : 0) + t.width * t.height;
+        if (score > bestScore) { bestScore = score; best = i; }
+        if (t == gLast) prev = i;
+    }
+    // tránh nhảy qua lại giữa hai depth
+    if (prev >= 0 && gCand[prev].draws >= SSR_MIN_SCENE_DRAWS && gCand[best].draws < gCand[prev].draws * 3 / 2) return prev;
+    return best;
+}
+
+#pragma mark - Vẽ
+
+static void probeConsume(uint32_t idx) {
+    const float *d = (const float *)gProbeBuf[idx].contents;
+    const int n = PROBE_W * PROBE_H;
+    double lum = 0, w = 0, x = 0, y = 0, xx = 0, yy = 0;
+    for (int i = 0; i < n; i++) {
+        lum += d[i];
+        double s = d[n + i];
+        if (s <= 0) continue;
+        double u = (i % PROBE_W + 0.5) / PROBE_W, v = (i / PROBE_W + 0.5) / PROBE_H;
+        w += s; x += s * u; y += s * v; xx += s * u * u; yy += s * v * v;
+    }
+    lum /= n;
+    float target = fmaxf(0.85f, fminf(1.18f, 0.42f / (float)(lum + 0.02)));
+    gExp += (target - gExp) * 0.03f;               // mắt thích nghi từ từ
+    float k = 0;
+    if (w > 0.05) {
+        x /= w; y /= w;
+        double spread = sqrt(fmax(0.0, xx / w - x * x) + fmax(0.0, yy / w - y * y));
+        k = fmaxf(0, fminf(1, (float)(1.0 - (spread - 0.05) * 8.0)));   // sáng gom một chỗ mới là mặt trời
+        gSunX += ((float)x - gSunX) * 0.15f;
+        gSunY += ((float)y - gSunY) * 0.15f;
+    }
+    gSunK += (k - gSunK) * 0.08f;
+}
+
+static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
+    if (gFrame++ % 120 == 0) reloadConfig();
+
+    id<MTLTexture> depth = nil;
+    CandInfo info = {0};
+    os_unfair_lock_lock(&gLock);
+    int i = gCandCount ? chooseDepth() : -1;
+    if (i >= 0 && gCand[i].draws >= SSR_MIN_SCENE_DRAWS) gSawDraws = YES;
+    BOOL snap = NO;
+    if (gSnapInfo.draws && (i < 0 || gSnapInfo.draws > gCand[i].draws)) { depth = gSnap; info = gSnapInfo; snap = YES; }
+    else if (i >= 0 && (gCand[i].draws >= SSR_MIN_SCENE_DRAWS || !gLast)) { depth = gCandTex[i]; info = gCand[i]; }
+    if (depth) { gLast = depth; gLastInfo = info; gLastFrame = gFrame; }
+    else if (gLast && gFrame - gLastFrame <= SSR_KEEP_FRAMES) { depth = gLast; info = gLastInfo; }
+    else if (i >= 0 && !gSawDraws) { depth = gCandTex[i]; info = gCand[i]; }   // game vẽ kiểu indirect, không đếm được draw
+    for (int j = 0; j < gCandCount; j++) gCandTex[j] = nil;
+    gCandCount = 0;
+    gSnapInfo.draws = 0;
+    gGen++;
+    os_unfair_lock_unlock(&gLock);
+
+
+    if (gCfg.enable < 0.5f) return;
+    id<MTLTexture> color = drawable.texture;
+    if (!color || color.isFramebufferOnly || !(color.usage & MTLTextureUsageShaderWrite)) return;
+    NSProcessInfo *pi = NSProcessInfo.processInfo;
+    if (pi.thermalState == NSProcessInfoThermalStateCritical) return;
+
+    if (!sameShape(color, gScratch))
+        gScratch = makeTex(color.pixelFormat, color.width, color.height,
+                           MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget, YES);
+    if (!gScratch) return;
+
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(color.width, color.height, 1)
+              toTexture:gScratch destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [bl generateMipmapsForTexture:gScratch];
+    [bl endEncoding];
+
+    if (depth && !(depth.usage & MTLTextureUsageShaderRead))
+        depth = copyDepth(cb, depth, &gDepthCopy) ? gDepthCopy : nil;
+
+    ENBParams p = gCfg;
+    p.time = (float)fmod(CACurrentMediaTime(), 3600.0);
+    p.hasDepth = depth != nil;
+    p.reversedZ = info.rev;
+    p.vpW = !depth ? 1 : info.vpW > 0 ? MIN(info.vpW, (float)depth.width) : depth.width;
+    p.vpH = !depth ? 1 : info.vpH > 0 ? MIN(info.vpH, (float)depth.height) : depth.height;
+    p.tanHalfFovY = tanf(gFov * (float)M_PI / 360.0f);
+    p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
+    p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
+    // máy nóng hoặc bật tiết kiệm pin: bỏ các phần nặng
+    if (pi.lowPowerModeEnabled || pi.thermalState == NSProcessInfoThermalStateSerious) { p.ao = 0; p.rays = 0; }
+
+    uint32_t idx = gFrame % 3;
+    id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
+    [pe setComputePipelineState:gProbe];
+    [pe setTexture:gScratch atIndex:0];
+    [pe setTexture:(depth ?: gNoDepth) atIndex:2];
+    [pe setBytes:&p length:sizeof(p) atIndex:0];
+    [pe setBuffer:gProbeBuf[idx] offset:0 atIndex:1];
+    [pe dispatchThreadgroups:MTLSizeMake(12, 7, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [pe endEncoding];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { probeConsume(idx); }];
+
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce setComputePipelineState:gPSO];
+    [ce setTexture:gScratch atIndex:0];
+    [ce setTexture:color atIndex:1];
+    [ce setTexture:(depth ?: gNoDepth) atIndex:2];
+    [ce setBytes:&p length:sizeof(p) atIndex:0];
+    NSUInteger tw = gPSO.threadExecutionWidth;
+    NSUInteger th = MAX(gPSO.maxTotalThreadsPerThreadgroup / tw, (NSUInteger)1);
+    [ce dispatchThreadgroups:MTLSizeMake((color.width + tw - 1) / tw, (color.height + th - 1) / th, 1)
+       threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+    [ce endEncoding];
+}
+
+#pragma mark - Hook
+
+static void (*o_present)(id, SEL, id);
+static void h_present(id s, SEL c, id d) {
+    objc_setAssociatedObject(s, &kDrawKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    o_present(s, c, d);
+}
+static void (*o_presentAt)(id, SEL, id, CFTimeInterval);
+static void h_presentAt(id s, SEL c, id d, CFTimeInterval t) {
+    objc_setAssociatedObject(s, &kDrawKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    o_presentAt(s, c, d, t);
+}
+static void (*o_presentAfter)(id, SEL, id, CFTimeInterval);
+static void h_presentAfter(id s, SEL c, id d, CFTimeInterval t) {
+    objc_setAssociatedObject(s, &kDrawKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    o_presentAfter(s, c, d, t);
+}
+static void (*o_commit)(id, SEL);
+static void h_commit(id s, SEL c) {
+    id d = objc_getAssociatedObject(s, &kDrawKey);
+    if (d) {
+        objc_setAssociatedObject(s, &kDrawKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        encodeENB(s, d);
+    }
+    o_commit(s, c);
+}
+static void (*o_setFBO)(id, SEL, BOOL);
+static void h_setFBO(id s, SEL c, BOOL v) { o_setFBO(s, c, NO); }
+static id (*o_next)(id, SEL);
+static id h_next(CAMetalLayer *s, SEL c) {
+    if (s.framebufferOnly) s.framebufferOnly = NO;
+    CGSize sz = s.drawableSize;
+    gDrawW = (uint32_t)sz.width;
+    gDrawH = (uint32_t)sz.height;
+    return o_next(s, c);
+}
+
+static void install(void) {
+    if (gHooked) return;
+    gDev = MTLCreateSystemDefaultDevice();
+    NSError *err = nil;
+    id<MTLLibrary> lib = [gDev newLibraryWithSource:shaderSource() options:nil error:&err];
+    id<MTLFunction> fn = [lib newFunctionWithName:@"enb"];
+    if (fn) gPSO = [gDev newComputePipelineStateWithFunction:fn error:&err];
+    id<MTLFunction> pf = [lib newFunctionWithName:@"enb_probe"];
+    if (pf) gProbe = [gDev newComputePipelineStateWithFunction:pf error:&err];
+    if (!gPSO || !gProbe) { ENBLog(@"lỗi shader: %@", err); return; }
+    for (int i = 0; i < 3; i++)
+        gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 2 * sizeof(float) options:MTLResourceStorageModeShared];
+    gNoDepth = makeTex(MTLPixelFormatDepth32Float, 1, 1, MTLTextureUsageShaderRead, NO);   // dùng khi chưa có depth (menu)
+    reloadConfig();
+    id<MTLCommandBuffer> cb = [[gDev newCommandQueue] commandBuffer];
+    Class k = object_getClass(cb);
+    swizzle(k, @selector(renderCommandEncoderWithDescriptor:), (IMP)h_rce, (IMP *)&o_rce);
+    swizzle(k, @selector(commit), (IMP)h_commit, (IMP *)&o_commit);
+    swizzle(k, @selector(presentDrawable:), (IMP)h_present, (IMP *)&o_present);
+    swizzle(k, @selector(presentDrawable:atTime:), (IMP)h_presentAt, (IMP *)&o_presentAt);
+    swizzle(k, @selector(presentDrawable:afterMinimumDuration:), (IMP)h_presentAfter, (IMP *)&o_presentAfter);
+    [cb commit];
+    gHooked = YES;
+    ENBLog(@"đã chạy trên %@", gDev.name);
+}
+
+__attribute__((constructor)) static void enb_init(void) {
+    Class l = [CAMetalLayer class];
+    swizzle(l, @selector(setFramebufferOnly:), (IMP)h_setFBO, (IMP *)&o_setFBO);
+    swizzle(l, @selector(nextDrawable), (IMP)h_next, (IMP *)&o_next);
+    // cài sau RainFX (1.5 giây) và trước SSR (3 giây): chỉnh màu sau phản chiếu, trước giọt mưa
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ install(); });
+}
