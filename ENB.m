@@ -31,8 +31,8 @@ typedef struct {
 static ENBParams gCfg = {
     .enable = 1, .sharpen = 1.0f, .bloom = 0.067f, .levels = 1, .saturation = 1, .exposure = 1,
     .vignette = 0.2996f, .grain = 0.0021f,
-    .mapL = 0.06f, .mapR = 0.29f, .mapT = 0.775f,
-    .filmic = 0.35f, .temperature = 0.0f, .vibrance = 0.12f, .aberration = 0.0012f,
+    .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
+    .filmic = 0.35f, .temperature = 0.0f, .vibrance = 0.12f, .aberration = 0.0f,
     .ao = 0.6f, .aoRadius = 0.7f, .dof = 0.0f, .dofStart = 60.0f,
     .rays = 0.5f, .flare = 0.25f, .adapt = 0.5f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1,
@@ -113,17 +113,21 @@ static NSString *shaderSource(void) {
         float aspect = size.x / size.y;
         float2 px = 1.0f / size;
         float2 uv = (float2(gid) + 0.5f) * px;
-        if (uv.x > p.mapL && uv.x < p.mapR && uv.y > p.mapT) return;   // chừa mini map
+        float2 mapD = float2(max(max(p.mapL - uv.x, uv.x - p.mapR), 0.0f) * aspect, max(p.mapT - uv.y, 0.0f));
+        float mapW = smoothstep(0.0f, 0.06f, length(mapD));   // 0 trên mini map, tăng dần ra ngoài: không còn viền chữ nhật
+        if (mapW <= 0.0f) return;
         float4 base = src.read(gid);
         float3 c = float3(base.r, base.g, base.b);
         float2 q = (uv - float2(0.5f)) * 2.0f;
+        float bias = log2(size.y / 1290.0f);                 // bù mip theo độ phân giải
+        float2 sp = px * max(1.0f, size.y / 1290.0f);        // bước làm nét
 
         // quang sai màu: chỉ lệch ở gần mép
         float2 off = q * dot(q, q) * p.aberration;
         float3 shifted = float3(src.sample(smp, uv - off, level(0.0f)).r, c.y, src.sample(smp, uv + off, level(0.0f)).b);
 
-        float3 avg = (src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb + src.sample(smp, uv - float2(px.x, 0.0f), level(0.0f)).rgb
-                    + src.sample(smp, uv + float2(0.0f, px.y), level(0.0f)).rgb + src.sample(smp, uv - float2(0.0f, px.y), level(0.0f)).rgb) * 0.25f;
+        float3 avg = (src.sample(smp, uv + float2(sp.x, 0.0f), level(0.0f)).rgb + src.sample(smp, uv - float2(sp.x, 0.0f), level(0.0f)).rgb
+                    + src.sample(smp, uv + float2(0.0f, sp.y), level(0.0f)).rgb + src.sample(smp, uv - float2(0.0f, sp.y), level(0.0f)).rgb) * 0.25f;
         c = shifted + clamp((c - avg) * p.sharpen * 0.35f, float3(-0.08f), float3(0.08f));
 
         if (p.hasDepth != 0u) {
@@ -131,10 +135,10 @@ static NSString *shaderSource(void) {
             // xoá phông xa
             if (p.dof > 0.0f && !isSky(z, p)) {
                 float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
-                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(2.0f * b)).rgb, saturate(b * 2.0f));
+                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.0f * b + bias, 0.0f))).rgb, saturate(b * 2.0f));
             }
             if (p.ao > 0.0f) {
-                float o = occlusion(dep, uv, float2(gid), aspect, p);
+                float o = occlusion(dep, uv, float2(gid), p.vpW / p.vpH, p);
                 c *= 1.0f - p.ao * o * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));   // chỗ đang sáng gắt ít bị tối
             }
         }
@@ -142,7 +146,7 @@ static NSString *shaderSource(void) {
         // bloom nhiều tầng như ENB: lấy từ các mip nhỏ dần
         float3 glow = float3(0.0f);
         for (int i = 3; i <= 6; ++i) {
-            float3 s = src.sample(smp, uv, level(float(i))).rgb;
+            float3 s = src.sample(smp, uv, level(max(float(i) + bias, 1.0f))).rgb;
             glow += s * saturate((luma(s) - 0.55f) * 2.2f);
         }
         c += glow * (p.bloom * 2.0f) * (1.0f - saturate(c));
@@ -197,7 +201,7 @@ static NSString *shaderSource(void) {
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * 2.0f;
-        dst.write(float4(saturate(c), base.a), gid);
+        dst.write(float4(mix(float3(base.r, base.g, base.b), saturate(c), mapW), base.a), gid);
     }
 
     // lưới 96x54: độ sáng trung bình (tự chỉnh sáng) và phần trời rất sáng (tìm mặt trời)
@@ -233,6 +237,7 @@ static id<MTLTexture>              gCandTex[SSR_MAX_CAND];
 static CandInfo                    gCand[SSR_MAX_CAND], gSnapInfo, gLastInfo;
 static int                         gCandCount;
 static uint32_t                    gGen = 1, gDrawW, gDrawH, gFrame, gLastFrame;
+static volatile uint32_t           gMatchFrame;           // frame gần nhất thấy cảnh trùng tỉ lệ màn hình
 static os_unfair_lock              gLock = OS_UNFAIR_LOCK_INIT;
 static BOOL                        gHooked, gEncoderHooked, gSawDraws;
 static char                        kDrawKey;
@@ -259,6 +264,10 @@ static void ENBLog(NSString *fmt, ...) {
 #pragma mark - Cấu hình
 
 static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)); }
+
+static BOOL gMapUserX;    // người dùng tự đặt mapleft/mapright thì giữ nguyên số đó
+// mini map của game co theo chiều cao màn hình: quy đổi số đo (máy tỉ lệ 2796x1290) sang tỉ lệ đang chạy
+static float mapScale(float aspect) { return gMapUserX ? 1.0f : (2796.0f / 1290.0f) / aspect; }
 
 static void reloadConfig(void) {
     NSString *t = [NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
@@ -288,9 +297,9 @@ static void reloadConfig(void) {
         else if ([k isEqualToString:@"flare"]) gCfg.flare = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"adapt"]) gCfg.adapt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"fov"]) gFov = clampf(v, 20, 110);
-        else if ([k isEqualToString:@"mapleft"]) gCfg.mapL = v;
-        else if ([k isEqualToString:@"mapright"]) gCfg.mapR = v;
-        else if ([k isEqualToString:@"maptop"]) gCfg.mapT = v;
+        else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
+        else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
+        else if ([k isEqualToString:@"maptop"]) { gCfg.mapT = v;  }
     }
 }
 
@@ -377,7 +386,10 @@ static id h_rce(id self, SEL _c, MTLRenderPassDescriptor *d) {
          t.pixelFormat == MTLPixelFormatDepth16Unorm)) {
         double sc = (double)t.width / gDrawW;
         double ar = ((double)t.width / t.height) / ((double)gDrawW / gDrawH);
-        if (sc >= 0.2 && sc <= 4.0 && fabs(ar - 1.0) < 0.12) {
+        double own = (double)t.width / t.height;
+        BOOL match = fabs(ar - 1.0) < 0.18;
+        BOOL other = t.width != t.height && own >= 0.75 && own <= 2.6 && gFrame - gMatchFrame > 30;   // không lấy bóng đổ
+        if (sc >= 0.1 && sc <= 8.0 && (match || other)) {
             if (da.storeAction == MTLStoreActionDontCare) da.storeAction = MTLStoreActionStore;
             os_unfair_lock_lock(&gLock);
             for (int i = 0; i < gCandCount; i++) if (gCand[i].key == t) { slot = i; break; }
@@ -455,6 +467,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     os_unfair_lock_lock(&gLock);
     int i = gCandCount ? chooseDepth() : -1;
     if (i >= 0 && gCand[i].draws >= SSR_MIN_SCENE_DRAWS) gSawDraws = YES;
+    if (i >= 0 && gCand[i].draws >= SSR_MIN_SCENE_DRAWS && gDrawW && gDrawH &&
+        fabs(((double)gCandTex[i].width / gCandTex[i].height) / ((double)gDrawW / gDrawH) - 1.0) < 0.18) gMatchFrame = gFrame;
     BOOL snap = NO;
     if (gSnapInfo.draws && (i < 0 || gSnapInfo.draws > gCand[i].draws)) { depth = gSnap; info = gSnapInfo; snap = YES; }
     else if (i >= 0 && (gCand[i].draws >= SSR_MIN_SCENE_DRAWS || !gLast)) { depth = gCandTex[i]; info = gCand[i]; }
@@ -490,6 +504,9 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         depth = copyDepth(cb, depth, &gDepthCopy) ? gDepthCopy : nil;
 
     ENBParams p = gCfg;
+    float asp = (float)color.width / (float)color.height;
+    p.mapL *= mapScale(asp);
+    p.mapR *= mapScale(asp);
     p.time = (float)fmod(CACurrentMediaTime(), 3600.0);
     p.hasDepth = depth != nil;
     p.reversedZ = info.rev;
