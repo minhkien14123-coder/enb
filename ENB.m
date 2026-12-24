@@ -5,6 +5,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+__asm__(".linker_option \"-framework\", \"UIKit\"");   // tự liên kết UIKit dù lệnh build thiếu
 #include <stddef.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
