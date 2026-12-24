@@ -20,6 +20,11 @@ jobs:
             echo "Không tìm thấy file nguồn ENB.m"
             exit 1
           fi
+
+          # Tự động vá lỗi nhận nhầm CIColor của macro UIK(UIColor)
+          sed -i '' 's/\[UIK(UIColor) blackColor\]/((UIColor *)[UIK(UIColor) blackColor])/g' "$SRC"
+          sed -i '' 's/\[UIK(UIColor) whiteColor\]/((UIColor *)[UIK(UIColor) whiteColor])/g' "$SRC"
+
           clang -x objective-c -shared -fobjc-arc -arch arm64 \
             -miphoneos-version-min=14.0 \
             -Wno-deprecated-declarations \
