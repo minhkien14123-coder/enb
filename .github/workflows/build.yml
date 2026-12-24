@@ -1,8 +1,8 @@
-name: build
+name: Build ENB.dylib
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -15,32 +15,23 @@ jobs:
 
       - name: Compile ENB.dylib
         run: |
-          SRC_FILE=""
-          if [ -f "ENB.m" ]; then
-            SRC_FILE="ENB.m"
-          elif [ -f "ENB" ]; then
-            cp ENB ENB.m
-            SRC_FILE="ENB.m"
-          else
-            SRC_FILE=$(find . -maxdepth 2 -name "*.m" | head -n 1)
-          fi
-
-          if [ -z "$SRC_FILE" ]; then
-            echo "Khong tim thay file ma nguon!"
+          SRC=$(find . -maxdepth 3 \( -name "ENB.m" -o -name "ENB" \) | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "Không tìm thấy file nguồn ENB.m"
             exit 1
           fi
-
-          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -miphoneos-version-min=14.0 \
+          clang -x objective-c -shared -fobjc-arc -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -Wno-deprecated-declarations \
+            -isysroot $(xcrun --sdk iphoneos --show-sdk-path) \
             -framework Foundation \
             -framework UIKit \
-            -framework CoreGraphics \
             -framework Metal \
-            -framework MetalKit \
             -framework QuartzCore \
-            "$SRC_FILE" -o ENB.dylib
+            "$SRC" -o ENB.dylib
 
       - name: Upload ENB.dylib Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ENB-dylib
+          name: ENB-iOS-arm64
           path: ENB.dylib
