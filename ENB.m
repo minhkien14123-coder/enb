@@ -1,4 +1,4 @@
-// ENB.m v3 (thêm CAS, HDR, AgX, halation, bleach, technicolor, trời, nắng toả; menu mới): hậu kỳ kiểu ENB PC (SSAO, tia nắng, lóa ống kính, tự chỉnh sáng, tone điện ảnh, xoá phông xa, bloom, làm nét...) cho game Metal/iOS (ARM64).
+// ENB.m v4 (hết chấm li ti, làm nét mới, không tự giảm đồ hoạ, menu mới; thêm CAS, HDR, AgX, halation, bleach, technicolor, trời, nắng toả; menu mới): hậu kỳ kiểu ENB PC (SSAO, tia nắng, lóa ống kính, tự chỉnh sáng, tone điện ảnh, xoá phông xa, bloom, làm nét...) cho game Metal/iOS (ARM64).
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
 // Build: -fobjc-arc, framework Foundation UIKit Metal QuartzCore
 // Chỉnh lúc đang chơi: nút ENB trên màn hình (kéo để dời chỗ), hoặc Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
@@ -82,7 +82,7 @@ static NSString *shaderSource(void) {
     }
 
     // SSAO: điểm xung quanh nhô lên trên mặt đang xét thì che bớt ánh sáng
-    float4 occlusion(depth2d<float, access::read> dep, texture2d<float, access::sample> src, float2 uv, float2 gp, float aspect, constant Params &p) {
+    float4 occlusion(depth2d<float, access::read> dep, texture2d<float, access::sample> src, float2 uv, float spin, float aspect, constant Params &p) {
         float z = rawDepth(dep, uv, p);
         if (isSky(z, p)) return float4(0.0f);
         float3 P = posAt(dep, uv, aspect, p);
@@ -101,11 +101,10 @@ static NSString *shaderSource(void) {
         N /= nl;
         if (dot(N, P) > 0.0f) N = -N;
         float rad = min(p.aoRadius / (L * p.tanHalfFovY * 2.0f), 0.08f);
-        float spin = fract(52.9829189f * fract(dot(gp, float2(0.06711056f, 0.00583715f)))) * 6.2831853f;
         float sum = 0.0f;
         float3 bounce = float3(0.0f);
-        for (int i = 0; i < 8; ++i) {
-            float t = (float(i) + 0.5f) / 8.0f;
+        for (int i = 0; i < 12; ++i) {
+            float t = (float(i) + 0.5f) / 12.0f;
             float ang = spin + float(i) * 2.39996f;
             float3 v = posAt(dep, uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t), aspect, p) - P;
             float len = length(v);
@@ -115,7 +114,7 @@ static NSString *shaderSource(void) {
             if (p.gi > 0.0f) bounce += src.sample(smp, at, level(3.0f)).rgb * w;
         }
         float fade = 1.0f - smoothstep(30.0f, 60.0f, L);
-        return float4(bounce * (0.28f * fade), saturate(sum * 0.28f) * fade);
+        return float4(bounce * (0.187f * fade), saturate(sum * 0.187f) * fade);
     }
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
@@ -124,9 +123,41 @@ float mapFade(float2 uv, constant Params &p) {
     return smoothstep(p.mapL - f, p.mapL, uv.x) * (1.0f - smoothstep(p.mapR, p.mapR + f, uv.x)) * smoothstep(p.mapT - f * 1.6f, p.mapT, uv.y);
 }
 
+    float bayer4(uint2 g) {
+        uint2 a = g & 1u; uint2 b = (g >> 1) & 1u;
+        return float(((a.x ^ a.y) * 2u + a.y) * 4u + (b.x ^ b.y) * 2u + b.y) / 16.0f;
+    }
+    kernel void enb_ao(texture2d<float, access::sample> src [[texture(0)]],
+                       depth2d<float, access::read>    dep  [[texture(2)]],
+                       texture2d<float, access::write> aoOut [[texture(3)]],
+                       texture2d<float, access::write> rayOut [[texture(4)]],
+                       constant Params &p [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]])
+    {
+        if (gid.x >= aoOut.get_width() || gid.y >= aoOut.get_height()) return;
+        float2 uv = (float2(gid) + 0.5f) / float2(aoOut.get_width(), aoOut.get_height());
+        float n = bayer4(gid);
+        float4 o = float4(0.0f);
+        if (p.ao > 0.0f || p.gi > 0.0f) o = occlusion(dep, src, uv, n * 6.2831853f, p.vpW / p.vpH, p);
+        float acc = 0.0f;
+        if (p.rays > 0.0f && p.sunK > 0.01f) {
+            float2 toSun = float2(p.sunX, p.sunY) - uv;
+            float w = 1.0f;
+            for (int i = 0; i < 32; ++i) {
+                float2 s = uv + toSun * ((float(i) + n + 0.03f) / 32.0f);
+                if (isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(3.0f)).rgb) - 0.7f) * 3.0f);
+                w *= 0.95f;
+            }
+        }
+        aoOut.write(o, gid);
+        rayOut.write(float4(acc * 0.625f), gid);
+    }
+
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
                     texture2d<float, access::write> dst  [[texture(1)]],
                     depth2d<float, access::read>    dep  [[texture(2)]],
+                    texture2d<float, access::read>  aoTex [[texture(3)]],
+                    texture2d<float, access::read>  rayTex [[texture(4)]],
                     constant Params &p                   [[buffer(0)]],
                     uint2 gid                            [[thread_position_in_grid]])
     {
@@ -147,21 +178,7 @@ float mapFade(float2 uv, constant Params &p) {
 
         float3 avg = (src.sample(smp, uv + float2(sp.x, 0.0f), level(0.0f)).rgb + src.sample(smp, uv - float2(sp.x, 0.0f), level(0.0f)).rgb
                     + src.sample(smp, uv + float2(0.0f, sp.y), level(0.0f)).rgb + src.sample(smp, uv - float2(0.0f, sp.y), level(0.0f)).rgb) * 0.25f;
-        c = shifted + clamp((c - avg) * p.sharpen * mix(1.0f, 0.89f, p.night) * 0.35f, float3(-0.08f), float3(0.08f));
-
-        // CAS (AMD): làm nét theo độ tương phản, ít viền trắng
-        if (p.cas > 0.0f) {
-            float3 m0 = float3(base.r, base.g, base.b);
-            float3 t0 = src.sample(smp, uv - float2(0.0f, px.y), level(0.0f)).rgb;
-            float3 t1 = src.sample(smp, uv + float2(0.0f, px.y), level(0.0f)).rgb;
-            float3 t2 = src.sample(smp, uv - float2(px.x, 0.0f), level(0.0f)).rgb;
-            float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
-            float3 lo = min(m0, min(min(t0, t1), min(t2, t3)));
-            float3 hi = max(m0, max(max(t0, t1), max(t2, t3)));
-            float3 wg = -sqrt(saturate(min(lo, 1.0f - hi) / max(hi, float3(1e-4f)))) * 0.18f;
-            float3 rs = saturate((m0 + (t0 + t1 + t2 + t3) * wg) / (1.0f + 4.0f * wg));
-            c += (rs - m0) * p.cas;
-        }
+        c = shifted;
         // khử răng cưa (FXAA gọn): chỉ làm mềm chỗ có mép gắt
         if (p.fxaa > 0.0f) {
             float3 nw = src.sample(smp, uv + float2(-px.x, -px.y) * 0.5f, level(0.0f)).rgb;
@@ -187,10 +204,27 @@ float mapFade(float2 uv, constant Params &p) {
             float diff = abs(luma(m) - luma(float3(base.r, base.g, base.b)));
             c = mix(c, m, p.deband * (1.0f - smoothstep(0.008f, 0.025f, diff)));
         }
+        // làm nét: unsharp + CAS, bỏ qua nhiễu rất nhỏ và không cho vượt quá màu các điểm kề (hết chấm li ti)
+        float3 m0 = base.rgb;
+        float3 t0 = src.sample(smp, uv - float2(0.0f, px.y), level(0.0f)).rgb;
+        float3 t1 = src.sample(smp, uv + float2(0.0f, px.y), level(0.0f)).rgb;
+        float3 t2 = src.sample(smp, uv - float2(px.x, 0.0f), level(0.0f)).rgb;
+        float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
+        float3 lo = min(m0, min(min(t0, t1), min(t2, t3)));
+        float3 hi = max(m0, max(max(t0, t1), max(t2, t3)));
+        float3 det = (m0 - avg) * p.sharpen * 0.6f;
+        if (p.cas > 0.0f) {
+            float3 wg = -sqrt(saturate(min(lo, 1.0f - hi) / max(hi, float3(1e-4f)))) * mix(0.125f, 0.2f, p.cas);
+            float3 rs = saturate((m0 + (t0 + t1 + t2 + t3) * wg) / (1.0f + 4.0f * wg));
+            det += (rs - m0) * p.cas * 1.5f;
+        }
+        det *= smoothstep(0.004f, 0.025f, abs(luma(m0 - avg))) * (1.0f - 0.5f * smoothstep(0.3f, 0.7f, luma(hi - lo)));
+        float3 room = (hi - lo) * 0.12f + 0.006f;
+        c = clamp(c + det, min(lo, c) - room, max(hi, c) + room);
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
             float around = luma(src.sample(smp, uv, level(max(4.0f + bias, 1.0f))).rgb);
-            c += float3(clamp((luma(float3(base.r, base.g, base.b)) - around) * p.clarity * 0.5f, -0.08f, 0.08f));
+            c += float3(clamp((luma(base.rgb) - around) * p.clarity, -0.1f, 0.1f));
         }
 
         float3 beforeDepth = c;
@@ -207,9 +241,21 @@ float mapFade(float2 uv, constant Params &p) {
                 c = mix(c, skyColor, p.fog * (1.0f - exp(-far / 180.0f)));
             }
             if (p.ao > 0.0f || p.gi > 0.0f) {
-                float4 o = occlusion(dep, src, uv, float2(gid), p.vpW / p.vpH, p);
-                c *= 1.0f - p.ao * o.w * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));   // chỗ đang sáng gắt ít bị tối
-                c += o.xyz * (c + 0.08f) * p.gi;                                              // màu hắt từ vật bên cạnh
+                // trộn 4x4 ô (đúng một chu kỳ nhiễu), chỉ lấy ô cùng độ sâu để bóng không lem qua viền đầu
+                int2 ms = int2(aoTex.get_width(), aoTex.get_height());
+                int2 at = int2(uv * float2(ms));
+                float L = linDepth(z, p);
+                float4 o = float4(0.0f); float tw = 0.0f;
+                for (int y = -2; y < 2; ++y) for (int x = -2; x < 2; ++x) {
+                    int2 q2 = clamp(at + int2(x, y), int2(0), ms - 1);
+                    float Lq = linDepth(rawDepth(dep, (float2(q2) + 0.5f) / float2(ms), p), p);
+                    float w = 1.0f / (1.0f + abs(Lq - L) / (0.02f * L + 0.05f) * 4.0f);
+                    o += aoTex.read(uint2(q2)) * w; tw += w;
+                }
+                o /= max(tw, 1e-4f);
+                if (isSky(z, p)) o = float4(0.0f);
+                c *= 1.0f - p.ao * o.w * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));
+                c += o.xyz * (c + 0.08f) * p.gi;
             }
             // tự lấy nét: nét ở chỗ nhân vật / xe (giữa, hơi thấp), trước và sau đó mờ dần
             if (p.autofocus > 0.0f && !isSky(z, p)) {
@@ -253,14 +299,11 @@ float mapFade(float2 uv, constant Params &p) {
             float2 toSun = sun - uv;
             float dist = length(float2(toSun.x * aspect, toSun.y));
             if (p.rays > 0.0f && dist < 1.2f) {
-                float jit = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f))));
+                int2 ms = int2(rayTex.get_width(), rayTex.get_height());
+                int2 at = int2(uv * float2(ms));
                 float acc = 0.0f;
-                float w = 1.0f;
-                for (int i = 0; i < 20; ++i) {
-                    float2 s = uv + toSun * ((float(i) + jit) / 20.0f);
-                    if (isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(2.0f)).rgb) - 0.7f) * 3.0f);
-                    w *= 0.92f;
-                }
+                for (int y = -2; y < 2; ++y) for (int x = -2; x < 2; ++x) acc += rayTex.read(uint2(clamp(at + int2(x, y), int2(0), ms - 1))).r;
+                acc /= 16.0f;
                 c += float3(1.0f, 0.90f, 0.72f) * (acc * 0.09f * p.rays * p.sunK * (1.0f - smoothstep(0.3f, 1.2f, dist))) * (1.0f - saturate(c));
             }
             if (p.flare > 0.0f && isSky(rawDepth(dep, sun, p), p)) {
@@ -379,7 +422,9 @@ typedef struct {
 } CandInfo;
 
 static id<MTLDevice>               gDev;
-static id<MTLComputePipelineState> gPSO, gProbe;
+static id<MTLComputePipelineState> gPSO, gProbe, gAOPSO;
+static id<MTLTexture>              gAO, gRays;
+static volatile BOOL               gHasDepth, gWorking;
 static id<MTLBuffer>               gProbeBuf[3];
 static id<MTLTexture>              gScratch, gDepthCopy, gNoDepth, gSnap, gLast;
 static id<MTLTexture>              gCandTex[SSR_MAX_CAND];
@@ -427,6 +472,7 @@ static void applyPreset(int n) {
     else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
     else if (n == 5) { gCfg.sharpen = 0.5f; gCfg.cas = 0.6f; gCfg.hdr = 0.4f; gCfg.halation = 0.25f; gCfg.skyBoost = 0.5f; gCfg.sunGlow = 0.5f; gCfg.agx = 0.25f; gCfg.ao = 0.55f; gCfg.bloom = 0.09f; }
     else if (n == 6) { gCfg.sharpen = 0.6f; gCfg.cas = 0.55f; gCfg.clarity = 0.2f; gCfg.fxaa = 0.35f; gCfg.exposure = 1.03f; gCfg.adapt = 0.35f; gCfg.contrast = 1.06f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.08f; gCfg.highlights = -0.18f; gCfg.hdr = 0.3f; gCfg.agx = 0.15f; gCfg.filmic = 0.3f; gCfg.saturation = 1.04f; gCfg.vibrance = 0.18f; gCfg.temperature = 0.12f; gCfg.tealOrange = 0.12f; gCfg.levels = 0.4f; gCfg.ao = 0.6f; gCfg.aoRadius = 0.9f; gCfg.gi = 0.35f; gCfg.bloom = 0.09f; gCfg.rays = 0.8f; gCfg.flare = 0.1f; gCfg.streak = 0.05f; gCfg.sunGlow = 0.45f; gCfg.halation = 0.12f; gCfg.skyBoost = 0.55f; gCfg.bleach = 0.0f; gCfg.technicolor = 0.08f; gCfg.vignette = 0.12f; gCfg.grain = 0.0f; gCfg.deband = 0.5f; gCfg.nightBright = 0.15f; gCfg.nightBloom = 0.35f; }   // kiểu QuantV
+    else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.8f; gCfg.cas = 0.8f; gCfg.clarity = 0.35f; gCfg.fxaa = 0.2f; gCfg.deband = 0.2f; }   // siêu nét
 }
 
 static void applyText(NSString *t) {
@@ -686,9 +732,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
 
     if (gCfg.enable < 0.5f) return;
     id<MTLTexture> color = drawable.texture;
-    if (!color || color.isFramebufferOnly || !(color.usage & MTLTextureUsageShaderWrite)) return;
-    NSProcessInfo *pi = NSProcessInfo.processInfo;
-    if (pi.thermalState == NSProcessInfoThermalStateCritical) return;
+    if (!color || color.isFramebufferOnly || !(color.usage & MTLTextureUsageShaderWrite)) { gWorking = NO; return; }
 
     if (!sameShape(color, gScratch))
         gScratch = makeTex(color.pixelFormat, color.width, color.height,
@@ -718,8 +762,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
     p.night = gNight;
     p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
-    // máy nóng hoặc bật tiết kiệm pin: bỏ các phần nặng
-    if (pi.lowPowerModeEnabled || pi.thermalState == NSProcessInfoThermalStateSerious) { p.ao = 0; p.rays = 0; p.gi = 0; p.cas = 0; p.hdr = 0; p.halation = 0; }
+    gWorking = YES; gHasDepth = depth != nil;
 
     uint32_t idx = gFrame % 3;
     id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
@@ -732,11 +775,31 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     [pe endEncoding];
     [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { probeConsume(idx); }];
 
+    NSUInteger hw = (color.width + 1) / 2, hh = (color.height + 1) / 2;
+    if (!gAO || gAO.width != hw || gAO.height != hh) {
+        gAO = makeTex(MTLPixelFormatRGBA16Float, hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
+        gRays = makeTex(MTLPixelFormatR16Float, hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
+    }
+    if (!gAO || !gRays) return;
+    if (depth) {
+        id<MTLComputeCommandEncoder> ae = [cb computeCommandEncoder];
+        [ae setComputePipelineState:gAOPSO];
+        [ae setTexture:gScratch atIndex:0];
+        [ae setTexture:depth atIndex:2];
+        [ae setTexture:gAO atIndex:3];
+        [ae setTexture:gRays atIndex:4];
+        [ae setBytes:&p length:sizeof(p) atIndex:0];
+        [ae dispatchThreadgroups:MTLSizeMake((hw + 7) / 8, (hh + 3) / 4, 1) threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
+        [ae endEncoding];
+    }
+
     id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
     [ce setComputePipelineState:gPSO];
     [ce setTexture:gScratch atIndex:0];
     [ce setTexture:color atIndex:1];
     [ce setTexture:(depth ?: gNoDepth) atIndex:2];
+    [ce setTexture:gAO atIndex:3];
+    [ce setTexture:gRays atIndex:4];
     [ce setBytes:&p length:sizeof(p) atIndex:0];
     NSUInteger tw = gPSO.threadExecutionWidth;
     NSUInteger th = MAX(gPSO.maxTotalThreadsPerThreadgroup / tw, (NSUInteger)1);
@@ -792,7 +855,9 @@ static void install(void) {
     if (fn) gPSO = [gDev newComputePipelineStateWithFunction:fn error:&err];
     id<MTLFunction> pf = [lib newFunctionWithName:@"enb_probe"];
     if (pf) gProbe = [gDev newComputePipelineStateWithFunction:pf error:&err];
-    if (!gPSO || !gProbe) { ENBLog(@"lỗi shader: %@", err); return; }
+    id<MTLFunction> af = [lib newFunctionWithName:@"enb_ao"];
+    if (af) gAOPSO = [gDev newComputePipelineStateWithFunction:af error:&err];
+    if (!gPSO || !gProbe || !gAOPSO) { ENBLog(@"lỗi shader: %@", err); return; }
     for (int i = 0; i < 3; i++)
         gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 2 * sizeof(float) options:MTLResourceStorageModeShared];
     gNoDepth = makeTex(MTLPixelFormatDepth32Float, 1, 1, MTLTextureUsageShaderRead, NO);   // dùng khi chưa có depth (menu)
@@ -942,6 +1007,14 @@ static NSString *convertFX(NSString *text, int *count) {
     return out;
 }
 
+static float gStash[96];
+// giá trị "tắt" của từng mục; NAN = mục khoảng cách / cỡ, không có công tắc
+static float neutral(int i) {
+    NSString *k = @(kItems[i].key);
+    if ([@[@"aoradius", @"dofstart", @"fogstart"] containsObject:k]) return NAN;
+    return [@[@"contrast", @"gamma", @"exposure", @"saturation"] containsObject:k] ? 1 : 0;
+}
+
 @interface ENBMenu : NSObject <UIDocumentPickerDelegate>
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIButton *button;
@@ -952,6 +1025,7 @@ static NSString *convertFX(NSString *text, int *count) {
 @property (nonatomic, strong) NSMutableArray<UIButton *> *tabs;
 @property (nonatomic, strong) NSMutableArray<UISlider *> *sliders;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *values;
+@property (nonatomic, strong) NSMutableArray<UISwitch *> *switches;
 @property (nonatomic, strong) NSDate *seen;     // ngày sửa enb.ini đã đọc
 @end
 
@@ -989,97 +1063,101 @@ static NSString *convertFX(NSString *text, int *count) {
 }
 
 - (void)buildInWindow:(UIWindow *)win {
-    CGFloat W = MIN(win.bounds.size.width - 16, 360), H = MIN(win.bounds.size.height - 16, 500);
-    CGFloat railW = 68, bodyW = W - railW;
-    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width - 48, 2, 44, 26) action:@selector(toggle)];
-    self.button.alpha = 0.15;
+    CGFloat W = MIN(win.bounds.size.width - 16, 390), H = MIN(win.bounds.size.height - 16, 560);
+    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width - 60, 4, 52, 34) action:@selector(toggle)];
+    self.button.alpha = 0.35;
     float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
     float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
     if (bx > 0 && by > 0 && bx < win.bounds.size.width && by < win.bounds.size.height) self.button.center = CGPointMake(bx, by);
     [self.button addGestureRecognizer:[[UIK(UIPanGestureRecognizer) alloc] initWithTarget:self action:@selector(drag:)]];
 
-    // ngăn kéo bên phải, chừa phần còn lại của màn hình để xem hình
     CGFloat x = MAX(8, win.bounds.size.width - W - MAX(8, win.safeAreaInsets.right));
     self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake(x, (win.bounds.size.height - H) / 2, W, H)];
-    self.panel.backgroundColor = [UIK(UIColor) colorWithRed:0.05 green:0.08 blue:0.13 alpha:0.9];
-    self.panel.layer.cornerRadius = 22;
-    self.panel.layer.borderWidth = 1;
-    self.panel.layer.borderColor = [self mint:0.35].CGColor;
+    self.panel.backgroundColor = [UIK(UIColor) colorWithRed:0.05 green:0.07 blue:0.11 alpha:0.92];
+    self.panel.layer.cornerRadius = 18;
     self.panel.clipsToBounds = YES;
     self.panel.hidden = YES;
 
-    self.info = [self label:@"ENB" frame:CGRectMake(14, 8, bodyW - 100, 22)];
-    self.info.font = [UIK(UIFont) boldSystemFontOfSize:15];
-    [self.panel addSubview:self.info];
-    self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(bodyW - 58, 8, 51, 31)];
-    self.power.onTintColor = [self mint:0.8];
-    [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
-    [self.panel addSubview:self.power];
-    self.hint = [self label:@"" frame:CGRectMake(14, 30, bodyW - 80, 18)];
+    self.info = [self label:@"ENB" frame:CGRectMake(14, 8, W - 190, 22)];
+    self.info.font = [UIK(UIFont) boldSystemFontOfSize:16];
+    self.hint = [self label:@"" frame:CGRectMake(14, 30, W - 28, 16)];
     self.hint.font = [UIK(UIFont) systemFontOfSize:11];
     self.hint.textColor = [self mint:1];
-    [self.panel addSubview:self.hint];
+    self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(W - 106, 6, 51, 31)];
+    self.power.onTintColor = [self mint:0.8];
+    [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
+    for (UIView *v in @[self.info, self.hint, self.power, [self buttonTitle:@"✕" frame:CGRectMake(W - 44, 6, 36, 31) action:@selector(toggle)]])
+        [self.panel addSubview:v];
 
-    NSArray<NSString *> *tabNames = @[@"Nét", @"Màu", @"Sáng", @"Hiệu ứng", @"Bộ sẵn"];
+    NSArray<NSString *> *tabNames = @[@"Nhanh", @"Nét", @"Màu", @"Sáng", @"Hiệu ứng"];
     self.pages = [NSMutableArray array];
     self.tabs = [NSMutableArray array];
-    CGFloat th = (H - 60) / 5;
+    CGFloat tw = (W - 16) / 5, rw = W - 16;
     for (int t = 0; t < 5; t++) {
-        UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(bodyW + 4, 8 + t * th, railW - 10, th - 4) action:@selector(tab:)];
+        UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(8 + t * tw, 50, tw - 4, 34) action:@selector(tab:)];
         b.tag = t;
         [self.panel addSubview:b];
         [self.tabs addObject:b];
-        UIScrollView *pg = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(8, 54, bodyW - 10, H - 62)];
+        UIScrollView *pg = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(8, 90, rw, H - 142)];
         [self.panel addSubview:pg];
         [self.pages addObject:pg];
     }
-    // giữ để xem hình gốc
-    UIButton *cmp = [self buttonTitle:@"So sánh" frame:CGRectMake(bodyW + 4, H - 46, railW - 10, 38) action:@selector(compareEnd)];
+    UIButton *cmp = [self buttonTitle:@"Giữ để xem hình gốc" frame:CGRectMake(8, H - 46, rw, 38) action:@selector(compareEnd)];
     [cmp addTarget:self action:@selector(compareStart) forControlEvents:UIControlEventTouchDown];
     [cmp addTarget:self action:@selector(compareEnd) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self.panel addSubview:cmp];
 
-    CGFloat rw = bodyW - 10;
     CGFloat rows[5] = {0};
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
-    UIImage *fill = [self image:[self mint:0.28] size:CGSizeMake(8, 34) bar:0];
-    UIImage *rest = [self image:[UIK(UIColor) colorWithWhite:1 alpha:0.06] size:CGSizeMake(8, 34) bar:0];
-    UIImage *knob = [self image:[self mint:1] size:CGSizeMake(24, 34) bar:4];
+    self.switches = [NSMutableArray array];
     for (int i = 0; i < ITEM_N; i++) {
-        int t = kItems[i].cat;
-        CGFloat y = rows[t];
-        rows[t] += 40;
-        // cả hàng là thanh trượt: kéo vạch sáng sang trái / phải
-        UISlider *s = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(0, y, rw, 34)];
+        int t = kItems[i].cat + 1;
+        UIView *card = [[UIK(UIView) alloc] initWithFrame:CGRectMake(0, rows[t], rw, 76)];
+        card.backgroundColor = [UIK(UIColor) colorWithWhite:1 alpha:0.06];
+        card.layer.cornerRadius = 12;
+        rows[t] += 82;
+        [self.pages[t] addSubview:card];
+        [card addSubview:[self label:@(kItems[i].title) frame:CGRectMake(12, 6, rw - 150, 30)]];
+        UILabel *v = [self label:@"" frame:CGRectMake(rw - 130, 6, 60, 30)];
+        v.textAlignment = NSTextAlignmentRight;
+        v.textColor = [self mint:1];
+        [card addSubview:v];
+        UISwitch *sw = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(rw - 60, 5, 51, 31)];
+        sw.tag = i;
+        sw.onTintColor = [self mint:0.8];
+        sw.hidden = isnan(neutral(i));
+        [sw addTarget:self action:@selector(toggleItem:) forControlEvents:UIControlEventValueChanged];
+        [card addSubview:sw];
+        UIButton *minus = [self buttonTitle:@"−" frame:CGRectMake(8, 40, 38, 30) action:@selector(step:)];
+        UIButton *plus = [self buttonTitle:@"+" frame:CGRectMake(rw - 46, 40, 38, 30) action:@selector(step:)];
+        minus.tag = -(i + 1); plus.tag = i + 1;
+        [card addSubview:minus];
+        [card addSubview:plus];
+        UISlider *s = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(54, 40, rw - 108, 30)];
         s.minimumValue = kItems[i].lo;
         s.maximumValue = kItems[i].hi;
         s.tag = i;
-        [s setMinimumTrackImage:fill forState:UIControlStateNormal];
-        [s setMaximumTrackImage:rest forState:UIControlStateNormal];
-        [s setThumbImage:knob forState:UIControlStateNormal];
+        s.minimumTrackTintColor = [self mint:1];
         [s addTarget:self action:@selector(slide:) forControlEvents:UIControlEventValueChanged];
         [s addTarget:self action:@selector(save) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-        [self.pages[t] addSubview:s];
-        [self.pages[t] addSubview:[self label:@(kItems[i].title) frame:CGRectMake(10, y, rw - 80, 34)]];
-        UILabel *v = [self label:@"" frame:CGRectMake(rw - 62, y, 52, 34)];
-        v.textAlignment = NSTextAlignmentRight;
-        [self.pages[t] addSubview:v];
+        [card addSubview:s];
         [self.sliders addObject:s];
         [self.values addObject:v];
+        [self.switches addObject:sw];
     }
 
-    NSArray<NSString *> *names = @[@"Đẹp tự nhiên", @"Điện ảnh", @"Rực rỡ", @"Mưa lạnh", @"Giống PC", @"Kiểu QuantV"];
-    for (int i = 0; i < 6; i++) {
-        UIButton *b = [self buttonTitle:names[i] frame:CGRectMake(0, i * 40, rw, 34) action:@selector(preset:)];
+    NSArray<NSString *> *names = @[@"Đẹp tự nhiên", @"Điện ảnh", @"Rực rỡ", @"Mưa lạnh", @"Giống PC", @"Kiểu QuantV", @"Siêu nét"];
+    for (int i = 0; i < 7; i++) {
+        UIButton *b = [self buttonTitle:names[i] frame:CGRectMake((i % 2) * (rw / 2 + 3), (i / 2) * 52, rw / 2 - 3, 46) action:@selector(preset:)];
         b.tag = i + 1;
-        [self.pages[4] addSubview:b];
+        [self.pages[0] addSubview:b];
     }
-    [self.pages[4] addSubview:[self buttonTitle:@"Nhập file PC" frame:CGRectMake(0, 248, rw / 2 - 3, 34) action:@selector(pickFile)]];
-    [self.pages[4] addSubview:[self buttonTitle:@"Mặc định" frame:CGRectMake(rw / 2 + 3, 248, rw / 2 - 3, 34) action:@selector(reset)]];
-    self.status = [self label:@"" frame:CGRectMake(4, 286, rw - 8, 22)];
-    [self.pages[4] addSubview:self.status];
-    rows[4] = 312;
+    [self.pages[0] addSubview:[self buttonTitle:@"Nhập file PC" frame:CGRectMake(0, 214, rw / 2 - 3, 40) action:@selector(pickFile)]];
+    [self.pages[0] addSubview:[self buttonTitle:@"Mặc định" frame:CGRectMake(rw / 2 + 3, 214, rw / 2 - 3, 40) action:@selector(reset)]];
+    self.status = [self label:@"" frame:CGRectMake(4, 260, rw - 8, 22)];
+    [self.pages[0] addSubview:self.status];
+    rows[0] = 290;
     for (int t = 0; t < 5; t++) self.pages[t].contentSize = CGSizeMake(rw, rows[t]);
     [self tab:self.tabs[0]];
     [self refresh];
@@ -1089,7 +1167,7 @@ static NSString *convertFX(NSString *text, int *count) {
     for (int t = 0; t < 5; t++) {
         BOOL on = t == b.tag;
         self.pages[t].hidden = !on;
-        self.tabs[t].backgroundColor = on ? [self mint:0.9] : [UIK(UIColor) colorWithWhite:1 alpha:0.06];
+        self.tabs[t].backgroundColor = on ? [self mint:0.9] : [UIK(UIColor) colorWithWhite:1 alpha:0.08];
         [self.tabs[t] setTitleColor:on ? [UIK(UIColor) blackColor] : [UIK(UIColor) whiteColor] forState:UIControlStateNormal];
     }
 }
@@ -1101,24 +1179,44 @@ static NSString *convertFX(NSString *text, int *count) {
     double fps = at > 0 ? (gFrame - last) / (now - at) : 0;
     last = gFrame; at = now;
     self.info.text = [NSString stringWithFormat:@"ENB  %.0f FPS", fps];
-    NSProcessInfoThermalState h = NSProcessInfo.processInfo.thermalState;
-    self.hint.text = h >= NSProcessInfoThermalStateSerious ? @"Máy nóng, đã giảm hiệu ứng nặng" : @"Kéo vạch sáng để chỉnh";
+    BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
+    self.hint.text = !self.power.on ? @"ENB đang tắt" : !gWorking ? @"ENB chưa xử lý được khung hình"
+        : !gHasDepth ? @"Không có depth: bóng, tia nắng, xoá phông chưa chạy"
+        : hot ? @"Máy đang nóng (vẫn giữ nguyên đồ hoạ)" : @"Đang chạy đủ hiệu ứng";
 }
 
 - (NSString *)format:(int)i {
     return [NSString stringWithFormat:kItems[i].hi < 0.1f ? @"%.4f" : kItems[i].hi > 50 ? @"%.0f" : @"%.2f", *itemValue(i)];
 }
+- (void)show:(int)i {
+    self.sliders[i].value = *itemValue(i);
+    self.values[i].text = [self format:i];
+    self.switches[i].on = fabsf(*itemValue(i) - neutral(i)) > 1e-5f;
+}
 - (void)refresh {
     self.power.on = gCfg.enable > 0.5f;
-    for (int i = 0; i < (int)self.sliders.count; i++) {
-        self.sliders[i].value = *itemValue(i);
-        self.values[i].text = [self format:i];
-    }
+    for (int i = 0; i < (int)self.sliders.count; i++) [self show:i];
 }
 - (void)slide:(UISlider *)s {
     int i = (int)s.tag;
     *itemValue(i) = s.value;
+    [self show:i];
+}
+- (void)step:(UIButton *)b {
+    int i = (int)labs((long)b.tag) - 1;
+    float d = (kItems[i].hi - kItems[i].lo) / 20.0f;
+    *itemValue(i) = clampf(*itemValue(i) + (b.tag > 0 ? d : -d), kItems[i].lo, kItems[i].hi);
+    [self show:i];
+    [self save];
+}
+- (void)toggleItem:(UISwitch *)sw {
+    int i = (int)sw.tag;
+    float n = neutral(i);
+    if (sw.on) *itemValue(i) = fabsf(gStash[i] - n) > 1e-5f && gStash[i] != 0 ? gStash[i] : n + (kItems[i].hi - n) * 0.4f;
+    else { gStash[i] = *itemValue(i); *itemValue(i) = n; }
+    self.sliders[i].value = *itemValue(i);
     self.values[i].text = [self format:i];
+    [self save];
 }
 - (void)save {
     NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\n", gCfg.enable > 0.5f, gFov];
@@ -1186,7 +1284,7 @@ static NSString *convertFX(NSString *text, int *count) {
 }
 - (void)toggle {
     self.panel.hidden = !self.panel.hidden;
-    self.button.alpha = self.panel.hidden ? 0.12 : 0.9;
+    self.button.alpha = self.panel.hidden ? 0.35 : 0.9;
     [self refresh];
 }
 - (void)drag:(UIPanGestureRecognizer *)g {
