@@ -29,7 +29,7 @@ typedef struct {
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .sharpen = 1.0f, .bloom = 0.067f, .levels = 1, .saturation = 1, .exposure = 1,
+    .enable = 1, .sharpen = 1.8f, .bloom = 0.067f, .levels = 1, .saturation = 1, .exposure = 1,
     .vignette = 0.2996f, .grain = 0.0021f,
     .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
     .filmic = 0.35f, .temperature = 0.0f, .vibrance = 0.12f, .aberration = 0.0f,
@@ -113,9 +113,7 @@ static NSString *shaderSource(void) {
         float aspect = size.x / size.y;
         float2 px = 1.0f / size;
         float2 uv = (float2(gid) + 0.5f) * px;
-        float2 mapD = float2(max(max(p.mapL - uv.x, uv.x - p.mapR), 0.0f) * aspect, max(p.mapT - uv.y, 0.0f));
-        float mapW = smoothstep(0.0f, 0.06f, length(mapD));   // 0 trên mini map, tăng dần ra ngoài: không còn viền chữ nhật
-        if (mapW <= 0.0f) return;
+        if (uv.x > p.mapL && uv.x < p.mapR && uv.y > p.mapT) return;   // chừa mini map
         float4 base = src.read(gid);
         float3 c = float3(base.r, base.g, base.b);
         float2 q = (uv - float2(0.5f)) * 2.0f;
@@ -201,7 +199,7 @@ static NSString *shaderSource(void) {
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * 2.0f;
-        dst.write(float4(mix(float3(base.r, base.g, base.b), saturate(c), mapW), base.a), gid);
+        dst.write(float4(saturate(c), base.a), gid);
     }
 
     // lưới 96x54: độ sáng trung bình (tự chỉnh sáng) và phần trời rất sáng (tìm mặt trời)
