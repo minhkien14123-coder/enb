@@ -1,3 +1,5 @@
+// ENB.m v30: log thêm định dạng depth.
+// ENB.m v29: thêm thanh "đồng bộ khi chạy" để giọt bám theo xe.
 // ENB.m v28: ban đêm giọt mưa bám trên xe hiện như ban ngày.
 // ENB.m v26: thu hẹp viền vùng mini map (hết khung), bớt đọc ảnh / depth lặp lại; không đổi thông số đồ hoạ.
 // ENB.m v25: thêm đường ướt phản chiếu, sấm chớp, mờ chuyển động.
@@ -55,6 +57,7 @@ typedef struct {
     float lookId, lookAmt, orton, gloss, golden, carRain, carAlways, carDebug, dropAmount, dropSize, dropSpeed, carLag, underglow, glowHue, wetRoad, lightning, motionBlur;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
+    float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
 } ENBParams;
 
 static ENBParams gCfg = {
@@ -823,6 +826,7 @@ static id<MTLDevice>               gDev;
 static id<MTLComputePipelineState> gPSO, gProbe, gAOPSO;
 static id<MTLTexture>              gAO, gRays, gGlow;
 static volatile BOOL               gHasDepth, gWorking;
+static volatile int                gDepthFmt;   // 260 = có stencil, 252 / 250 = không
 static id<MTLBuffer>               gProbeBuf[3];
 static id<MTLTexture>              gScratch, gDepthCopy, gNoDepth, gSnap, gLast;
 static id<MTLTexture>              gCandTex[SSR_MAX_CAND];
@@ -942,6 +946,17 @@ static void carScript(void) {
                     dims[slot].model = model; dims[slot].mn = mn; dims[slot].mx = mx;
                 }
                 ENBBox *b = &out.box[n];
+                // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
+                static struct { uint64_t veh; V3 pos; CFTimeInterval at; } prev[256];
+                unsigned pi = (unsigned)(veh % 256);
+                V3 now_pos = pos;
+                if (prev[pi].veh == veh && now - prev[pi].at < 0.1) {
+                    float mx_ = pos.x - prev[pi].pos.x, my_ = pos.y - prev[pi].pos.y, mz_ = pos.z - prev[pi].pos.z;
+                    if (mx_ * mx_ + my_ * my_ + mz_ * mz_ < 25.0f) {
+                        pos.x -= gCfg.carSync * mx_; pos.y -= gCfg.carSync * my_; pos.z -= gCfg.carSync * mz_;
+                    }
+                }
+                prev[pi].veh = veh; prev[pi].pos = now_pos; prev[pi].at = now;
                 V3 ax[3] = { r, f, u };
                 float *rows[3] = { b->r0, b->r1, b->r2 };
                 for (int i = 0; i < 3; i++) {
@@ -975,7 +990,7 @@ static void carScript(void) {
             static CFTimeInterval logged;
             if (now - logged > 5) {
                 logged = now;
-                ENBLog(@"mưa xe: mưa %.2f, ướt %.2f, tổng %d xe, đang phủ %d, depth %d, carrain %.2f", rain, wet, total, count, (int)gHasDepth, gCfg.carRain);
+                ENBLog(@"mưa xe: mưa %.2f, ướt %.2f, tổng %d xe, đang phủ %d, depth %d, dạng depth %d, carrain %.2f", rain, wet, total, count, (int)gHasDepth, gDepthFmt, gCfg.carRain);
             }
         }
         os_unfair_lock_lock(&gCarLock);
@@ -1176,6 +1191,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"wetroad"]) gCfg.wetRoad = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"lightning"]) gCfg.lightning = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"motionblur"]) gCfg.motionBlur = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, -2.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
         else if ([k isEqualToString:@"carraindebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carrainalways"]) gCfg.carAlways = clampf(v, 0.0f, 1.0f);
@@ -1406,6 +1422,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.night = gNight;
     p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
     gWorking = YES; gHasDepth = depth != nil;
+    gDepthFmt = depth ? (int)depth.pixelFormat : 0;
 
     uint32_t idx = gFrame % 3;
     id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
@@ -1573,6 +1590,7 @@ static const MenuItem kItems[] = {
     ITEM("lightning", "Sấm chớp", lightning, 0, 1, 3),
     ITEM("motionblur", "Mờ chuyển động", motionBlur, 0, 1.5f, 3),
     ITEM("carlag", "Giọt: bù trễ xoay cam", carLag, 0, 4, 3),
+    ITEM("carsync", "Giọt: đồng bộ khi chạy", carSync, -2, 2, 3),
     ITEM("carrainalways", "Mưa xe: luôn bật", carAlways, 0, 1, 3),
     ITEM("carraindebug", "Mưa xe: tô đỏ vùng xe", carDebug, 0, 1, 3),
     ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
@@ -1675,7 +1693,7 @@ static float gStash[96];
 // giá trị "tắt" của từng mục; NAN = mục khoảng cách / cỡ, không có công tắc
 static float neutral(int i) {
     NSString *k = @(kItems[i].key);
-    if ([@[@"aoradius", @"dofstart", @"fogstart", @"dropamount", @"dropsize", @"dropspeed", @"carlag", @"glowhue"] containsObject:k]) return NAN;
+    if ([@[@"aoradius", @"dofstart", @"fogstart", @"dropamount", @"dropsize", @"dropspeed", @"carlag", @"carsync", @"glowhue"] containsObject:k]) return NAN;
     return [@[@"contrast", @"gamma", @"exposure", @"saturation"] containsObject:k] ? 1 : 0;
 }
 
