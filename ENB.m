@@ -1,3 +1,4 @@
+// ENB.m v6: menu lớn kiểu mới, 8 màu phim, Mộng mơ, Giờ vàng, Bóng sơn, xoá phông bokeh, bloom mịn.
 // ENB.m v5 – PC-style visual suite: CAS sharpening, FXAA, deband, SSAO/GI, HDR, AgX, filmic tone, bloom, sun rays, lens flare, sky grade, depth effects.
 // Thermal safety: ENB does not lower its own effect settings when hot. iOS/game thermal protection remains enabled and cannot safely be disabled here.
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
@@ -11,6 +12,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
+#include <dlfcn.h>
+#include <string.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -30,12 +33,13 @@ typedef struct {
     float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
     float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
     float cas, hdr, halation, bleach, technicolor, skyBoost, sunGlow, agx;
+    float lookId, lookAmt, orton, gloss, golden, carRain, carAlways;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1,
+    .enable = 1, .carRain = 0.7f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -44,7 +48,7 @@ static ENBParams gCfg = {
     .red = 0.0f, .green = 0.0f, .blue = 0.0f,
     .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
     .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
-    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1,
+    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .lookAmt = 1,
 };
 static float gFov = 55.0f;
 
@@ -59,6 +63,7 @@ static NSString *shaderSource(void) {
         float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
         float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
         float cas; float hdr; float halation; float bleach; float technicolor; float skyBoost; float sunGlow; float agx;
+        float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth;
     };
@@ -104,8 +109,8 @@ static NSString *shaderSource(void) {
         float rad = min(p.aoRadius / (L * p.tanHalfFovY * 2.0f), 0.08f);
         float sum = 0.0f;
         float3 bounce = float3(0.0f);
-        for (int i = 0; i < 12; ++i) {
-            float t = (float(i) + 0.5f) / 12.0f;
+        for (int i = 0; i < 8; ++i) {
+            float t = (float(i) + 0.5f) / 8.0f;
             float ang = spin + float(i) * 2.39996f;
             float3 v = posAt(dep, uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t), aspect, p) - P;
             float len = length(v);
@@ -128,6 +133,35 @@ float mapFade(float2 uv, constant Params &p) {
         uint2 a = g & 1u; uint2 b = (g >> 1) & 1u;
         return float(((a.x ^ a.y) * 2u + a.y) * 4u + (b.x ^ b.y) * 2u + b.y) / 16.0f;
     }
+    // xoá phông kiểu ống kính: lấy mẫu hình đĩa, đốm sáng nổi thành bokeh
+    float3 discBlur(texture2d<float, access::sample> src, float2 uv, float2 rad, float lod) {
+        float3 sum = float3(0.0f); float ws = 0.0f;
+        for (int i = 0; i < 14; ++i) {
+            float r = sqrt((float(i) + 0.5f) / 14.0f);
+            float a = float(i) * 2.39996f;
+            float3 s = src.sample(smp, uv + float2(cos(a), sin(a)) * rad * r, level(lod)).rgb;
+            float w = 1.0f + saturate(luma(s) - 0.65f) * 4.0f;
+            sum += s * w; ws += w;
+        }
+        return sum / ws;
+    }
+    // màu phim
+    float3 grade(float3 c, int id) {
+        float l = luma(c);
+        float lo = 1.0f - smoothstep(0.0f, 0.55f, l);
+        float hi = smoothstep(0.4f, 1.0f, l);
+        float3 g = float3(l);
+        float3 s = c * c * (3.0f - 2.0f * c);
+        if (id == 1) c = mix(c, s, 0.35f) + float3(-0.07f, 0.02f, 0.08f) * lo + float3(0.09f, 0.02f, -0.08f) * hi;
+        else if (id == 2) c = mix(g, mix(c, s, 0.3f), 1.08f) * float3(1.07f, 1.0f, 0.90f) + float3(0.02f, 0.008f, 0.0f) * lo;
+        else if (id == 3) c = mix(g, c, 0.95f) * float3(0.96f, 1.03f, 1.0f) + float3(0.0f, 0.02f, 0.035f) * lo + float3(0.03f, 0.01f, 0.0f) * hi;
+        else if (id == 4) c = mix(g, mix(c, s, 0.4f), 1.25f) + float3(0.04f, -0.05f, 0.14f) * lo + float3(0.10f, -0.03f, 0.06f) * hi;
+        else if (id == 5) c = mix(g, c, 0.7f) * float3(1.05f, 0.99f, 0.88f) * 0.9f + float3(0.08f, 0.065f, 0.055f);
+        else if (id == 6) c = float3(saturate((l - 0.5f) * 1.18f + 0.5f));
+        else if (id == 7) c = mix(g, c, 0.75f) * float3(0.82f, 0.93f, 1.14f) + float3(0.0f, 0.01f, 0.04f) * lo;
+        else if (id == 8) c = mix(g, c, 1.15f) * float3(1.08f, 1.02f, 0.92f) + float3(0.04f, 0.02f, 0.03f) * lo;
+        return saturate(c);
+    }
     kernel void enb_ao(texture2d<float, access::sample> src [[texture(0)]],
                        depth2d<float, access::read>    dep  [[texture(2)]],
                        texture2d<float, access::write> aoOut [[texture(3)]],
@@ -144,14 +178,50 @@ float mapFade(float2 uv, constant Params &p) {
         if (p.rays > 0.0f && p.sunK > 0.01f) {
             float2 toSun = float2(p.sunX, p.sunY) - uv;
             float w = 1.0f;
-            for (int i = 0; i < 32; ++i) {
-                float2 s = uv + toSun * ((float(i) + n + 0.03f) / 32.0f);
+            for (int i = 0; i < 20; ++i) {
+                float2 s = uv + toSun * ((float(i) + n + 0.03f) / 20.0f);
                 if (isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(3.0f)).rgb) - 0.7f) * 3.0f);
-                w *= 0.95f;
+                w *= 0.92f;
             }
         }
         aoOut.write(o, gid);
         rayOut.write(float4(acc * 0.625f), gid);
+    }
+
+    // dữ liệu xe lấy từ ScriptHookV: 3 hàng đổi toạ độ camera -> toạ độ xe
+    struct Car { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; float4 cam; };
+
+    float3 posCar(depth2d<float, access::read> d, float2 uv, float aspect, constant Params &p, constant Car &car) {
+        float z = rawDepth(d, uv, p);
+        float zz = (p.reversedZ != 0u) ? (1.0f - z) : z;
+        float L = (car.cam.y * car.cam.z) / max(car.cam.z - zz * (car.cam.z - car.cam.y), 1e-5f);
+        float2 n = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+        return float3(n.x * car.cam.x * aspect * L, n.y * car.cam.x * L, -L);
+    }
+
+    // giọt lớn chảy xuống, để lại vệt nước phía trên (m.y tăng = hướng lên dốc)
+    float3 runner(float2 m, float t) {
+        float col = floor(m.x / 0.09f);
+        float h = fract(sin(col * 91.345f) * 43758.5453f);
+        float v = 0.10f + 0.28f * h;
+        float y = fract((m.y + t * v + h * 7.0f) / 0.7f) * 0.7f - 0.1f;
+        float x = (fract(m.x / 0.09f) - 0.5f + 0.18f * sin(m.y * 23.0f + h * 6.3f)) * 0.09f;
+        float2 d = float2(x / 0.014f, y / 0.022f);
+        float a = 1.0f - smoothstep(0.7f, 1.0f, length(d));
+        float tail = step(0.0f, y) * (1.0f - smoothstep(0.0f, 0.24f, y)) * (1.0f - smoothstep(0.003f, 0.008f, abs(x)));
+        return float3(d * a + float2(x / 0.008f, 0.0f) * tail * 0.4f, max(a, tail * 0.55f)) * step(0.3f, h);
+    }
+
+    // giọt mưa theo toạ độ 3D (mét): xy = hướng khúc xạ, z = độ phủ
+    float3 dropCell(float2 m, float t, float slide) {
+        m.y += t * slide;
+        float2 g = m / 0.07f;
+        float2 id = floor(g);
+        float h = fract(sin(dot(id, float2(127.1f, 311.7f))) * 43758.5453f);
+        float h2 = fract(h * 57.31f);
+        float2 d = (fract(g) - 0.5f - (float2(h, h2) - 0.5f) * 0.5f) / (0.12f + 0.2f * h2);
+        float a = (1.0f - smoothstep(0.7f, 1.0f, length(d))) * step(0.45f, h);
+        return float3(d * a, a);
     }
 
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
@@ -160,6 +230,7 @@ float mapFade(float2 uv, constant Params &p) {
                     texture2d<float, access::read>  aoTex [[texture(3)]],
                     texture2d<float, access::read>  rayTex [[texture(4)]],
                     constant Params &p                   [[buffer(0)]],
+                    constant Car &car                    [[buffer(1)]],
                     uint2 gid                            [[thread_position_in_grid]])
     {
         if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
@@ -234,7 +305,7 @@ float mapFade(float2 uv, constant Params &p) {
             // xoá phông xa
             if (p.dof > 0.0f && !isSky(z, p)) {
                 float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
-                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.0f * b + bias, 0.0f))).rgb, saturate(b * 2.0f));
+                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f)), saturate(b * 3.0f));
             }
             if (p.fog > 0.0f && !isSky(z, p)) {
                 float far = max(linDepth(z, p) - p.fogStart, 0.0f);
@@ -262,7 +333,7 @@ float mapFade(float2 uv, constant Params &p) {
             if (p.autofocus > 0.0f && !isSky(z, p)) {
                 float focus = linDepth(rawDepth(dep, float2(0.5f, 0.6f), p), p);
                 float b = smoothstep(0.35f, 2.5f, abs(linDepth(z, p) - focus) / (focus + 3.0f)) * p.autofocus;
-                if (b > 0.0f) c = mix(c, src.sample(smp, uv, level(max(2.2f * b + bias, 0.0f))).rgb, saturate(b * 1.5f));
+                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f)), saturate(b * 3.0f));
             }
         }
 
@@ -271,7 +342,10 @@ float mapFade(float2 uv, constant Params &p) {
         // bloom nhiều tầng như ENB: lấy từ các mip nhỏ dần
         float3 glow = float3(0.0f);
         for (int i = 3; i <= 6; ++i) {
-            float3 s = src.sample(smp, uv, level(max(float(i) + bias, 1.0f))).rgb;
+            float lv = max(float(i) + bias, 1.0f);
+            float2 o = px * exp2(lv) * 0.6f;               // 4 mẫu lệch nhau cho quầng tròn mịn, không vuông
+            float3 s = (src.sample(smp, uv + o, level(lv)).rgb + src.sample(smp, uv - o, level(lv)).rgb
+                      + src.sample(smp, uv + float2(o.x, -o.y), level(lv)).rgb + src.sample(smp, uv - float2(o.x, -o.y), level(lv)).rgb) * 0.25f;
             glow += s * saturate((luma(s) - 0.55f) * 2.2f);
         }
         c += glow * (p.bloom * 2.0f * (1.0f + p.night * p.nightBloom * 3.0f)) * (1.0f - saturate(c));
@@ -338,6 +412,60 @@ float mapFade(float2 uv, constant Params &p) {
             c += float3(1.0f, 0.78f, 0.52f) * (g * 0.3f * p.sunGlow * p.sunK) * (1.0f - saturate(c));
         }
 
+        // mưa bám trên xe: giọt nằm theo toạ độ của xe và chảy theo trọng lực
+        if (car.cam.w > 0.001f && p.hasDepth != 0u && !isSky(rawDepth(dep, uv, p), p)) {
+            float3 P = posCar(dep, uv, aspect, p, car);
+            float4 P1 = float4(P, 1.0f);
+            float3 Q = float3(dot(car.r0, P1), dot(car.r1, P1), dot(car.r2, P1));
+            float3 lo = Q - car.bmin.xyz, hi = car.bmax.xyz - Q;
+            float m = smoothstep(-0.06f, 0.0f, min(min(lo.x, lo.y), min(hi.x, min(hi.y, hi.z))))
+                    * smoothstep(0.28f, 0.45f, lo.z) * (1.0f - mapFade(uv, p));
+            if (m > 0.001f) {
+                float3 Nv = normalize(cross(posCar(dep, uv + float2(px.x * 2.0f, 0.0f), aspect, p, car) - P,
+                                            posCar(dep, uv - float2(0.0f, px.y * 2.0f), aspect, p, car) - P));
+                float3 N = normalize(float3(dot(car.r0.xyz, Nv), dot(car.r1.xyz, Nv), dot(car.r2.xyz, Nv)));
+                float3 w = pow(abs(N), float3(4.0f));
+                w /= max(w.x + w.y + w.z, 1e-4f);
+                float t = p.time;
+                float3 dr = dropCell(Q.yz, t, 0.012f) * w.x + dropCell(Q.xz, t, 0.012f) * w.y + dropCell(Q.xy, t, 0.0f) * w.z;
+                // vệt chảy: thành bên chảy thẳng xuống, mặt trên chảy theo phía dốc
+                float3 run = runner(Q.yz, t) * w.x + runner(Q.xz, t) * w.y;
+                if (abs(N.y) > 0.18f) {
+                    float s = sign(N.y);
+                    run += runner(float2(Q.x, -Q.y * s), t * 0.7f) * w.z;
+                }
+                if (run.z > dr.z) dr = run;
+                float k = m * car.cam.w;
+                float3 bent = src.sample(smp, uv - dr.xy * px * 9.0f, level(0.0f)).rgb;
+                float shine = saturate(-dr.y - dr.x * 0.5f);
+                c = mix(c, bent * 0.93f + 0.03f + shine * 0.4f, saturate(dr.z) * k);
+            }
+        }
+
+        // bóng sơn / kim loại: làm bật các đốm phản sáng
+        if (p.gloss > 0.0f) {
+            float around = luma(src.sample(smp, uv, level(max(3.0f + bias, 1.0f))).rgb);
+            float lc = luma(c);
+            float spec = max(lc - around, 0.0f) * smoothstep(0.3f, 0.75f, lc) * (1.0f - mapFade(uv, p));
+            c += (c * 0.7f + 0.3f) * (spec * p.gloss * 1.8f) * (1.0f - saturate(c));
+        }
+        // giờ vàng: nắng ngả cam, bóng hơi xanh, chỗ sáng toả ấm
+        if (p.golden > 0.0f) {
+            float lg = luma(c);
+            c *= mix(float3(1.0f), float3(1.13f, 1.0f, 0.82f), p.golden * smoothstep(0.2f, 0.85f, lg));
+            c += float3(-0.012f, 0.0f, 0.028f) * (p.golden * (1.0f - smoothstep(0.0f, 0.4f, lg)));
+            c += float3(1.0f, 0.60f, 0.25f) * (luma(glow) * 0.22f * p.golden) * (1.0f - saturate(c));
+        }
+        // mộng mơ (Orton): phủ lớp mờ sáng mềm
+        if (p.orton > 0.0f) {
+            float ol = max(3.0f + bias, 1.0f);
+            float2 o = px * exp2(ol);
+            float3 soft = (src.sample(smp, uv + o, level(ol)).rgb + src.sample(smp, uv - o, level(ol)).rgb
+                         + src.sample(smp, uv + float2(o.x, -o.y), level(ol)).rgb + src.sample(smp, uv - float2(o.x, -o.y), level(ol)).rgb) * 0.25f;
+            float3 scr = 1.0f - (1.0f - saturate(c)) * (1.0f - soft * soft);
+            c = mix(c, scr, p.orton * 0.7f * (1.0f - mapFade(uv, p)));
+        }
+
         c *= p.exposure * p.autoExp;
 
         // tone điện ảnh (đường cong ACES), pha theo filmic
@@ -384,6 +512,8 @@ float mapFade(float2 uv, constant Params &p) {
         }
         if (p.technicolor > 0.0f) c = mix(c, saturate(c + (c - (c.gbr + c.brg) * 0.5f) * 0.45f), p.technicolor);
 
+        if (p.lookId > 0.5f) c = mix(c, grade(saturate(c), int(p.lookId + 0.5f)), p.lookAmt);
+
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         if (p.dehaze > 0.0f) {
             float veil = p.dehaze * 0.12f;
@@ -393,6 +523,7 @@ float mapFade(float2 uv, constant Params &p) {
         c *= float3(1.0f + 0.2f * p.red, 1.0f + 0.2f * p.green, 1.0f + 0.2f * p.blue);
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * mix(1.0f, 0.52f, p.night) * 2.0f;
+        c += (fract(n * 13.37f) - 0.5f) / 255.0f;          // chống sọc dải màu
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
         dst.write(float4(saturate(c), base.a), gid);
     }
@@ -460,6 +591,113 @@ static void ENBLog(NSString *fmt, ...) {
 
 static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)); }
 
+// ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
+typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4], cam[4]; } ENBCar;
+typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } V3;
+
+static os_unfair_lock gCarLock = OS_UNFAIR_LOCK_INIT;
+static ENBCar gCar;
+static CFTimeInterval gCarAt, gShvAt;
+static int gShvState;   // 0 chưa thấy, 1 đã đăng ký
+
+static void (*shvWait)(uint32_t);
+static void (*shvInit)(uint64_t);
+static void (*shvPush)(uint64_t);
+static uint64_t *(*shvCall)(void);
+
+static float asF(uint64_t v) { float f; memcpy(&f, &v, 4); return f; }
+static uint64_t *nat(uint64_t hash, int n, const uint64_t *args) {
+    shvInit(hash);
+    for (int i = 0; i < n; i++) shvPush(args[i]);
+    return shvCall();
+}
+#define N0(h) nat(h, 0, NULL)
+#define NV(h, ...) nat(h, (int)(sizeof((uint64_t[]){__VA_ARGS__}) / 8), (uint64_t[]){__VA_ARGS__})
+static float dot3(V3 a, float x, float y, float z) { return a.x * x + a.y * y + a.z * z; }
+
+static void carScript(void) {
+    float wet = 0;
+    CFTimeInterval last = CACurrentMediaTime();
+    ENBLog(@"mưa xe: script đã chạy");
+    for (;;) {
+        CFTimeInterval now = CACurrentMediaTime();
+        float dt = (float)(now - last); last = now; gShvAt = now;
+        ENBCar out = {0};
+        if (gCfg.carRain > 0) {
+            float rain = gCfg.carAlways > 0.2f ? 1.0f : clampf(asF(*N0(0x96695E368AD855F3ULL)) * 1.6f, 0, 1);
+            wet += clampf(rain - wet, -dt / 8.0f, dt / 2.0f);          // ướt nhanh, khô chậm
+            uint64_t ped = *N0(0xD80958FC74E988A6ULL);
+            if (wet > 0.01f && (uint32_t)*NV(0x997ABD671D25CA0BULL, ped, 0)) {
+                uint64_t veh = *NV(0x9A9112A0FE9A4713ULL, ped, 0);
+                V3 f = {0}, r = {0}, u = {0}, pos = {0}, mn = {0}, mx = {0};
+                NV(0xECB2FC7235A7D137ULL, veh, (uint64_t)&f, (uint64_t)&r, (uint64_t)&u, (uint64_t)&pos);
+                uint64_t model = *NV(0x9F47B058362C84B5ULL, veh);
+                NV(0x03E8D3D5F549087AULL, model, (uint64_t)&mn, (uint64_t)&mx);
+                uint64_t *v = N0(0xA200EB1EE790F448ULL);
+                float cx = asF(v[0]) - pos.x, cy = asF(v[1]) - pos.y, cz = asF(v[2]) - pos.z;
+                v = NV(0x5B4E4C817FCC2DFBULL, 2);
+                const float D = (float)M_PI / 180.0f;
+                float px = asF(v[0]) * D, ry = asF(v[1]) * D, yz = asF(v[2]) * D;
+                // hướng nhìn, phải, trên của camera
+                float F[3] = { -sinf(yz) * cosf(px), cosf(yz) * cosf(px), sinf(px) };
+                float R0[3] = { cosf(yz), sinf(yz), 0 };
+                float U0[3] = { R0[1] * F[2] - R0[2] * F[1], R0[2] * F[0] - R0[0] * F[2], R0[0] * F[1] - R0[1] * F[0] };
+                float R[3], U[3];
+                for (int i = 0; i < 3; i++) R[i] = R0[i] * cosf(ry) - U0[i] * sinf(ry);
+                U[0] = R[1] * F[2] - R[2] * F[1];
+                U[1] = R[2] * F[0] - R[0] * F[2];
+                U[2] = R[0] * F[1] - R[1] * F[0];
+                V3 ax[3] = { r, f, u };
+                float *rows[3] = { out.r0, out.r1, out.r2 };
+                for (int i = 0; i < 3; i++) {
+                    rows[i][0] = dot3(ax[i], R[0], R[1], R[2]);
+                    rows[i][1] = dot3(ax[i], U[0], U[1], U[2]);
+                    rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
+                    rows[i][3] = dot3(ax[i], cx, cy, cz);
+                }
+                out.bmin[0] = mn.x; out.bmin[1] = mn.y; out.bmin[2] = mn.z;
+                out.bmax[0] = mx.x; out.bmax[1] = mx.y; out.bmax[2] = mx.z;
+                out.cam[0] = tanf(asF(*N0(0x80EC114669DAEFF4ULL)) * D * 0.5f);
+                out.cam[1] = asF(*N0(0xD0082607100D7193ULL));
+                out.cam[2] = asF(*N0(0xDFC8CBC606FDB0FCULL));
+                out.cam[3] = wet * gCfg.carRain;
+            }
+        }
+        os_unfair_lock_lock(&gCarLock);
+        gCar = out; gCarAt = now;
+        os_unfair_lock_unlock(&gCarLock);
+        shvWait(0);
+    }
+}
+
+static void carConnect(void) {
+    if (gShvState) return;
+    void (*reg)(void *, void (*)(void)) = (void (*)(void *, void (*)(void)))dlsym(RTLD_DEFAULT, "scriptRegister");
+    shvWait = (void (*)(uint32_t))dlsym(RTLD_DEFAULT, "scriptWait");
+    shvInit = (void (*)(uint64_t))dlsym(RTLD_DEFAULT, "nativeInit");
+    shvPush = (void (*)(uint64_t))dlsym(RTLD_DEFAULT, "nativePush64");
+    shvCall = (uint64_t *(*)(void))dlsym(RTLD_DEFAULT, "nativeCall");
+    if (!reg || !shvWait || !shvInit || !shvPush || !shvCall) return;
+    Dl_info di = {0};
+    dladdr((const void *)&carScript, &di);
+    reg(di.dli_fbase, carScript);
+    gShvState = 1;
+    ENBLog(@"mưa xe: đã đăng ký script với ScriptHookV");
+}
+
+static ENBCar carSnapshot(void) {
+    ENBCar c;
+    os_unfair_lock_lock(&gCarLock);
+    c = gCar;
+    if (CACurrentMediaTime() - gCarAt > 0.3) c.cam[3] = 0;
+    os_unfair_lock_unlock(&gCarLock);
+    return c;
+}
+static NSString *carStatus(void) {
+    if (!gShvState) return @"Mưa xe: chưa thấy ScriptHookV";
+    return CACurrentMediaTime() - gShvAt > 2 ? @"Mưa xe: script chưa chạy" : @"Mưa xe: đã nối";
+}
+
 static BOOL gMapUserX;    // người dùng tự đặt mapleft/mapright thì giữ nguyên số đó
 // mini map của game co theo chiều cao màn hình: quy đổi số đo (máy tỉ lệ 2796x1290) sang tỉ lệ đang chạy
 static float mapScale(float aspect) { return gMapUserX ? 1.0f : (2796.0f / 1290.0f) / aspect; }
@@ -473,6 +711,10 @@ static void applyPreset(int n) {
     else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
     else if (n == 5) { gCfg.sharpen = 0.5f; gCfg.cas = 0.6f; gCfg.hdr = 0.4f; gCfg.halation = 0.25f; gCfg.skyBoost = 0.5f; gCfg.sunGlow = 0.5f; gCfg.agx = 0.25f; gCfg.ao = 0.55f; gCfg.bloom = 0.09f; }
     else if (n == 6) { gCfg.sharpen = 0.95f; gCfg.cas = 0.68f; gCfg.clarity = 0.22f; gCfg.fxaa = 0.18f; gCfg.exposure = 1.02f; gCfg.adapt = 0.30f; gCfg.contrast = 1.04f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.08f; gCfg.highlights = -0.16f; gCfg.hdr = 0.28f; gCfg.agx = 0.18f; gCfg.filmic = 0.24f; gCfg.saturation = 1.02f; gCfg.vibrance = 0.12f; gCfg.temperature = 0.06f; gCfg.tealOrange = 0.06f; gCfg.levels = 0.35f; gCfg.ao = 0.48f; gCfg.aoRadius = 0.85f; gCfg.gi = 0.18f; gCfg.bloom = 0.065f; gCfg.rays = 0.55f; gCfg.flare = 0.08f; gCfg.streak = 0.0f; gCfg.sunGlow = 0.28f; gCfg.halation = 0.06f; gCfg.skyBoost = 0.35f; gCfg.bleach = 0.0f; gCfg.technicolor = 0.0f; gCfg.vignette = 0.08f; gCfg.grain = 0.0f; gCfg.deband = 0.42f; gCfg.nightBright = 0.12f; gCfg.nightBloom = 0.22f; }   // kiểu QuantV
+    else if (n == 8) { applyPreset(6); gCfg.golden = 0.7f; gCfg.lookId = 8; gCfg.lookAmt = 0.45f; gCfg.bloom = 0.1f; gCfg.rays = 0.9f; gCfg.sunGlow = 0.55f; }   // giờ vàng
+    else if (n == 9) { applyPreset(7); gCfg.gloss = 0.7f; gCfg.contrast = 1.09f; gCfg.vibrance = 0.2f; gCfg.vignette = 0.28f; gCfg.autofocus = 0.35f; }          // showroom
+    else if (n == 10) { applyPreset(6); gCfg.orton = 0.45f; gCfg.sharpen = 0.8f; gCfg.bloom = 0.11f; gCfg.halation = 0.25f; gCfg.lookId = 3; gCfg.lookAmt = 0.5f; }  // mộng mơ
+    else if (n == 11) { applyPreset(6); gCfg.lookId = 4; gCfg.lookAmt = 0.85f; gCfg.bloom = 0.13f; gCfg.streak = 0.6f; gCfg.nightBloom = 0.6f; gCfg.gloss = 0.4f; }   // cyberpunk
     else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.15f; gCfg.cas = 0.78f; gCfg.clarity = 0.28f; gCfg.fxaa = 0.12f; gCfg.deband = 0.38f; }   // PC crisp: nét rõ, hạn chế viền giả
 }
 
@@ -540,6 +782,13 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"skyboost"]) gCfg.skyBoost = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"sunglow"]) gCfg.sunGlow = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"agx"]) gCfg.agx = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 8.0f);
+        else if ([k isEqualToString:@"lookamt"]) gCfg.lookAmt = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"orton"]) gCfg.orton = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"carrainalways"]) gCfg.carAlways = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"carrain"]) gCfg.carRain = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"gloss"]) gCfg.gloss = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"golden"]) gCfg.golden = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"maptop"]) { gCfg.mapT = v;  }
@@ -782,7 +1031,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         gRays = makeTex(MTLPixelFormatR16Float, hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
     }
     if (!gAO || !gRays) return;
-    if (depth) {
+    if (depth && (p.ao > 0.0f || p.gi > 0.0f || (p.rays > 0.0f && p.sunK > 0.01f))) {
         id<MTLComputeCommandEncoder> ae = [cb computeCommandEncoder];
         [ae setComputePipelineState:gAOPSO];
         [ae setTexture:gScratch atIndex:0];
@@ -802,6 +1051,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     [ce setTexture:gAO atIndex:3];
     [ce setTexture:gRays atIndex:4];
     [ce setBytes:&p length:sizeof(p) atIndex:0];
+    ENBCar car = carSnapshot();
+    [ce setBytes:&car length:sizeof(car) atIndex:1];
     NSUInteger tw = gPSO.threadExecutionWidth;
     NSUInteger th = MAX(gPSO.maxTotalThreadsPerThreadgroup / tw, (NSUInteger)1);
     [ce dispatchThreadgroups:MTLSizeMake((color.width + tw - 1) / tw, (color.height + th - 1) / th, 1)
@@ -913,6 +1164,12 @@ static const MenuItem kItems[] = {
     ITEM("skyboost", "Trời sâu màu", skyBoost, 0, 1, 3),
     ITEM("sunglow", "Nắng toả", sunGlow, 0, 1, 3),
     ITEM("agx", "Tone AgX", agx, 0, 1, 1),
+    ITEM("lookamt", "Độ đậm màu phim", lookAmt, 0, 1, 1),
+    ITEM("golden", "Giờ vàng", golden, 0, 1, 2),
+    ITEM("gloss", "Bóng sơn xe", gloss, 0, 1, 2),
+    ITEM("carrain", "Mưa trên xe", carRain, 0, 1, 3),
+    ITEM("carrainalways", "Mưa xe: luôn bật", carAlways, 0, 1, 3),
+    ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
 };
 #define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
 
@@ -1028,6 +1285,8 @@ static float neutral(int i) {
 @property (nonatomic, strong) NSMutableArray<UILabel *> *values;
 @property (nonatomic, strong) NSMutableArray<UISwitch *> *switches;
 @property (nonatomic, strong) NSDate *seen;     // ngày sửa enb.ini đã đọc
+@property (nonatomic, strong) NSMutableArray<UIButton *> *presetTiles, *lookTiles;
+@property (nonatomic) CGSize built;
 @end
 
 @implementation ENBMenu
@@ -1063,113 +1322,205 @@ static float neutral(int i) {
     }];
 }
 
+- (UIColor *)rgb:(uint32_t)h a:(CGFloat)a {
+    return [UIK(UIColor) colorWithRed:((h >> 16) & 255) / 255.0 green:((h >> 8) & 255) / 255.0 blue:(h & 255) / 255.0 alpha:a];
+}
+- (void)gradient:(UIView *)v from:(uint32_t)a to:(uint32_t)b radius:(CGFloat)r {
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = v.bounds;
+    g.colors = @[(__bridge id)[self rgb:a a:1].CGColor, (__bridge id)[self rgb:b a:1].CGColor];
+    g.startPoint = CGPointMake(0, 0);
+    g.endPoint = CGPointMake(1, 1);
+    g.cornerRadius = r;
+    [v.layer insertSublayer:g atIndex:0];
+}
+- (UIButton *)tile:(NSString *)name sub:(NSString *)sub frame:(CGRect)f from:(uint32_t)a to:(uint32_t)c action:(SEL)sel {
+    UIButton *b = [self buttonTitle:sub ? [NSString stringWithFormat:@"%@\n%@", name, sub] : name frame:f action:sel];
+    b.titleLabel.numberOfLines = 2;
+    b.titleLabel.textAlignment = NSTextAlignmentCenter;
+    b.titleLabel.font = [UIK(UIFont) boldSystemFontOfSize:14];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.layer.shadowOpacity = 0.7;
+    b.titleLabel.layer.shadowRadius = 2;
+    b.titleLabel.layer.shadowOffset = CGSizeMake(0, 1);
+    b.layer.cornerRadius = 14;
+    [self gradient:b from:a to:c radius:14];
+    return b;
+}
+- (UILabel *)section:(NSString *)text y:(CGFloat)y width:(CGFloat)w {
+    UILabel *l = [self label:text frame:CGRectMake(4, y, w - 8, 22)];
+    l.font = [UIK(UIFont) boldSystemFontOfSize:12];
+    l.textColor = [self mint:1];
+    return l;
+}
+
 - (void)buildInWindow:(UIWindow *)win {
-    CGFloat W = MIN(win.bounds.size.width - 16, 390), H = MIN(win.bounds.size.height - 16, 560);
-    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(win.bounds.size.width - 60, 4, 52, 34) action:@selector(toggle)];
+    CGFloat ww = win.bounds.size.width, wh = win.bounds.size.height;
+    self.built = win.bounds.size;
+    UIEdgeInsets safe = win.safeAreaInsets;
+    CGFloat W = MIN(ww - 2 * MAX(8, MAX(safe.left, safe.right) * 0.7), 880);
+    CGFloat H = MIN(wh - 2 * MAX(8, safe.top), 620);
+
+    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(ww - 60, 4, 52, 34) action:@selector(toggle)];
     self.button.alpha = 0.35;
     float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
     float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
-    if (bx > 0 && by > 0 && bx < win.bounds.size.width && by < win.bounds.size.height) self.button.center = CGPointMake(bx, by);
+    if (bx > 0 && by > 0 && bx < ww && by < wh) self.button.center = CGPointMake(bx, by);
     [self.button addGestureRecognizer:[[UIK(UIPanGestureRecognizer) alloc] initWithTarget:self action:@selector(drag:)]];
 
-    CGFloat x = MAX(8, win.bounds.size.width - W - MAX(8, win.safeAreaInsets.right));
-    self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake(x, (win.bounds.size.height - H) / 2, W, H)];
-    self.panel.backgroundColor = [UIK(UIColor) colorWithRed:0.025 green:0.045 blue:0.075 alpha:0.96];
-    self.panel.layer.cornerRadius = 20;
-    self.panel.layer.borderWidth = 1.0;
-    self.panel.layer.borderColor = [[self mint:0.42] CGColor];
-    self.panel.layer.shadowColor = [UIK(UIColor) blackColor].CGColor;
-    self.panel.layer.shadowOpacity = 0.32;
-    self.panel.layer.shadowRadius = 18;
-    self.panel.layer.shadowOffset = CGSizeMake(0, 8);
-    self.panel.clipsToBounds = NO;
+    self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake((ww - W) / 2, (wh - H) / 2, W, H)];
+    [self gradient:self.panel from:0x101828 to:0x05080f radius:24];
+    self.panel.layer.cornerRadius = 24;
+    self.panel.layer.borderWidth = 1;
+    self.panel.layer.borderColor = [[self mint:0.45] CGColor];
+    self.panel.layer.shadowOpacity = 0.55;
+    self.panel.layer.shadowRadius = 24;
+    self.panel.layer.shadowOffset = CGSizeMake(0, 10);
+    self.panel.alpha = 0.97;
     self.panel.hidden = YES;
 
-    self.info = [self label:@"ENB  •  PC VISUAL" frame:CGRectMake(14, 8, W - 190, 22)];
-    self.info.font = [UIK(UIFont) boldSystemFontOfSize:15];
-    self.hint = [self label:@"" frame:CGRectMake(14, 30, W - 28, 16)];
-    self.hint.font = [UIK(UIFont) systemFontOfSize:11];
+    // thanh tiêu đề
+    self.info = [self label:@"ENB" frame:CGRectMake(18, 8, W - 170, 26)];
+    self.info.font = [UIK(UIFont) boldSystemFontOfSize:20];
+    self.hint = [self label:@"" frame:CGRectMake(18, 34, W - 170, 18)];
+    self.hint.font = [UIK(UIFont) systemFontOfSize:12];
     self.hint.textColor = [self mint:1];
-    self.hint.numberOfLines = 1;
     self.hint.adjustsFontSizeToFitWidth = YES;
-    self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(W - 106, 6, 51, 31)];
-    self.power.onTintColor = [self mint:0.8];
+    self.power = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(W - 130, 14, 51, 31)];
+    self.power.onTintColor = [self mint:0.85];
     [self.power addTarget:self action:@selector(powerChanged) forControlEvents:UIControlEventValueChanged];
-    for (UIView *v in @[self.info, self.hint, self.power, [self buttonTitle:@"✕" frame:CGRectMake(W - 44, 6, 36, 31) action:@selector(toggle)]])
-        [self.panel addSubview:v];
+    UIButton *close = [self buttonTitle:@"✕" frame:CGRectMake(W - 62, 8, 48, 44) action:@selector(toggle)];
+    close.titleLabel.font = [UIK(UIFont) boldSystemFontOfSize:20];
+    close.layer.cornerRadius = 14;
+    for (UIView *v in @[self.info, self.hint, self.power, close]) [self.panel addSubview:v];
 
-    NSArray<NSString *> *tabNames = @[@"Nhanh", @"Nét", @"Màu", @"Sáng", @"Hiệu ứng"];
+    // cột tab bên trái
+    CGFloat side = W < 560 ? 96 : 150, top = 60;
+    CGFloat cx = side + 12, cw = W - cx - 10, ch = H - top - 10;
+    CGFloat th = MIN(58, (ch - 56) / 5);
+    NSArray<NSString *> *tabNames = @[@"✦  Phong cách", @"◎  Độ nét", @"◐  Màu sắc", @"☀  Ánh sáng", @"❖  Hiệu ứng"];
     self.pages = [NSMutableArray array];
     self.tabs = [NSMutableArray array];
-    CGFloat tw = (W - 16) / 5, rw = W - 16;
     for (int t = 0; t < 5; t++) {
-        UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(8 + t * tw, 50, tw - 4, 34) action:@selector(tab:)];
+        UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(10, top + t * th, side - 8, th - 6) action:@selector(tab:)];
+        b.titleLabel.font = [UIK(UIFont) boldSystemFontOfSize:side < 120 ? 11 : 15];
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.layer.cornerRadius = 14;
         b.tag = t;
         [self.panel addSubview:b];
         [self.tabs addObject:b];
-        UIScrollView *pg = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(8, 90, rw, H - 142)];
+        UIScrollView *pg = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(cx, top, cw, ch)];
         [self.panel addSubview:pg];
         [self.pages addObject:pg];
     }
-    UIButton *cmp = [self buttonTitle:@"Giữ để xem hình gốc" frame:CGRectMake(8, H - 46, rw, 38) action:@selector(compareEnd)];
+    UIButton *cmp = [self buttonTitle:@"Giữ: hình gốc" frame:CGRectMake(10, H - 56, side - 8, 46) action:@selector(compareEnd)];
+    cmp.layer.cornerRadius = 14;
+    cmp.layer.borderWidth = 1;
+    cmp.layer.borderColor = [[self mint:0.5] CGColor];
+    cmp.titleLabel.adjustsFontSizeToFitWidth = YES;
     [cmp addTarget:self action:@selector(compareStart) forControlEvents:UIControlEventTouchDown];
     [cmp addTarget:self action:@selector(compareEnd) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self.panel addSubview:cmp];
 
-    CGFloat rows[5] = {0};
+    // thẻ chỉnh: 2 cột khi đủ rộng
+    int cols = cw >= 500 ? 2 : 1;
+    CGFloat kw = (cw - (cols - 1) * 8) / cols;
+    int count[5] = {0};
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
     self.switches = [NSMutableArray array];
     for (int i = 0; i < ITEM_N; i++) {
-        int t = kItems[i].cat + 1;
-        UIView *card = [[UIK(UIView) alloc] initWithFrame:CGRectMake(0, rows[t], rw, 76)];
-        card.backgroundColor = [UIK(UIColor) colorWithRed:0.10 green:0.14 blue:0.19 alpha:0.92];
-        card.layer.cornerRadius = 13;
-        card.layer.borderWidth = 0.6;
-        card.layer.borderColor = [[self mint:0.16] CGColor];
-        rows[t] += 82;
+        int t = kItems[i].cat + 1, n = count[t]++;
+        UIView *card = [[UIK(UIView) alloc] initWithFrame:CGRectMake((n % cols) * (kw + 8), (n / cols) * 100, kw, 92)];
+        card.backgroundColor = [self rgb:0x1a2436 a:0.92];
+        card.layer.cornerRadius = 16;
+        card.layer.borderWidth = 0.8;
+        card.layer.borderColor = [[self mint:0.14] CGColor];
         [self.pages[t] addSubview:card];
-        [card addSubview:[self label:@(kItems[i].title) frame:CGRectMake(12, 6, rw - 150, 30)]];
-        UILabel *v = [self label:@"" frame:CGRectMake(rw - 130, 6, 60, 30)];
+        UILabel *name = [self label:@(kItems[i].title) frame:CGRectMake(14, 8, kw - 140, 30)];
+        name.font = [UIK(UIFont) boldSystemFontOfSize:15];
+        name.adjustsFontSizeToFitWidth = YES;
+        [card addSubview:name];
+        UILabel *v = [self label:@"" frame:CGRectMake(kw - 130, 8, 58, 30)];
         v.textAlignment = NSTextAlignmentRight;
+        v.font = [UIK(UIFont) boldSystemFontOfSize:14];
         v.textColor = [self mint:1];
         [card addSubview:v];
-        UISwitch *sw = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(rw - 60, 5, 51, 31)];
+        UISwitch *sw = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(kw - 62, 8, 51, 31)];
         sw.tag = i;
-        sw.onTintColor = [self mint:0.8];
+        sw.onTintColor = [self mint:0.85];
         sw.hidden = isnan(neutral(i));
         [sw addTarget:self action:@selector(toggleItem:) forControlEvents:UIControlEventValueChanged];
         [card addSubview:sw];
-        UIButton *minus = [self buttonTitle:@"−" frame:CGRectMake(8, 40, 38, 30) action:@selector(step:)];
-        UIButton *plus = [self buttonTitle:@"+" frame:CGRectMake(rw - 46, 40, 38, 30) action:@selector(step:)];
+        UIButton *minus = [self buttonTitle:@"−" frame:CGRectMake(8, 44, 44, 40) action:@selector(step:)];
+        UIButton *plus = [self buttonTitle:@"+" frame:CGRectMake(kw - 52, 44, 44, 40) action:@selector(step:)];
+        minus.titleLabel.font = plus.titleLabel.font = [UIK(UIFont) boldSystemFontOfSize:22];
         minus.tag = -(i + 1); plus.tag = i + 1;
         [card addSubview:minus];
         [card addSubview:plus];
-        UISlider *s = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(54, 40, rw - 108, 30)];
+        UISlider *s = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(60, 48, kw - 120, 32)];
         s.minimumValue = kItems[i].lo;
         s.maximumValue = kItems[i].hi;
         s.tag = i;
         s.minimumTrackTintColor = [self mint:1];
+        s.maximumTrackTintColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14];
+        [s addTarget:self action:@selector(slideStart) forControlEvents:UIControlEventTouchDown];
         [s addTarget:self action:@selector(slide:) forControlEvents:UIControlEventValueChanged];
-        [s addTarget:self action:@selector(save) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [s addTarget:self action:@selector(slideEnd) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [card addSubview:s];
         [self.sliders addObject:s];
         [self.values addObject:v];
         [self.switches addObject:sw];
     }
+    for (int t = 1; t < 5; t++) self.pages[t].contentSize = CGSizeMake(cw, ((count[t] + cols - 1) / cols) * 100);
 
-    NSArray<NSString *> *names = @[@"Tự nhiên", @"Điện ảnh", @"Sống động", @"Mưa lạnh", @"PC Real", @"QuantV", @"PC Crisp"];
-    for (int i = 0; i < 7; i++) {
-        UIButton *b = [self buttonTitle:names[i] frame:CGRectMake((i % 2) * (rw / 2 + 3), (i / 2) * 52, rw / 2 - 3, 46) action:@selector(preset:)];
+    // trang Phong cách
+    UIScrollView *home = self.pages[0];
+    [home addSubview:[self section:@"BỘ CÀI SẴN" y:0 width:cw]];
+    static const struct { const char *name, *sub; uint32_t a, b; } pre[] = {
+        {"Tự nhiên", "dịu mắt", 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", "tông Hollywood", 0x1f6f8b, 0xb5653a},
+        {"Sống động", "màu tươi", 0xd9468f, 0x6a3fd0}, {"Mưa lạnh", "âm u", 0x4a6a8a, 0x1c2a3e},
+        {"PC Real", "HDR, bóng", 0x8a7a5a, 0x3a3428}, {"QuantV", "cân bằng", 0x2f8f83, 0x1a3f5c},
+        {"PC Crisp", "nét nhất", 0x2563eb, 0x0f2460}, {"Giờ vàng", "nắng chiều", 0xf59e0b, 0xb0392b},
+        {"Showroom", "sơn xe bóng", 0x52525b, 0x0b0b12}, {"Mộng mơ", "sáng mềm", 0xc084fc, 0xf0a6b8},
+        {"Cyberpunk", "đêm neon", 0xe11d74, 0x0891b2},
+    };
+    int pc = cw >= 500 ? 4 : 2, np = (int)(sizeof(pre) / sizeof(pre[0]));
+    CGFloat pw = (cw - (pc - 1) * 8) / pc, y = 24;
+    self.presetTiles = [NSMutableArray array];
+    for (int i = 0; i < np; i++) {
+        UIButton *b = [self tile:@(pre[i].name) sub:@(pre[i].sub) frame:CGRectMake((i % pc) * (pw + 8), y + (i / pc) * 68, pw, 60)
+                            from:pre[i].a to:pre[i].b action:@selector(preset:)];
         b.tag = i + 1;
-        [self.pages[0] addSubview:b];
+        [home addSubview:b];
+        [self.presetTiles addObject:b];
     }
-    [self.pages[0] addSubview:[self buttonTitle:@"Nhập file PC" frame:CGRectMake(0, 214, rw / 2 - 3, 40) action:@selector(pickFile)]];
-    [self.pages[0] addSubview:[self buttonTitle:@"Mặc định" frame:CGRectMake(rw / 2 + 3, 214, rw / 2 - 3, 40) action:@selector(reset)]];
-    self.status = [self label:@"" frame:CGRectMake(4, 260, rw - 8, 22)];
-    [self.pages[0] addSubview:self.status];
-    rows[0] = 290;
-    for (int t = 0; t < 5; t++) self.pages[t].contentSize = CGSizeMake(rw, rows[t]);
+    y += ((np + pc - 1) / pc) * 68 + 8;
+    [home addSubview:[self section:@"MÀU PHIM  (chỉnh độ đậm ở tab Màu sắc)" y:y width:cw]];
+    y += 24;
+    static const struct { const char *name; uint32_t a, b; } lk[] = {
+        {"Gốc", 0x475569, 0x334155}, {"Teal Orange", 0x0e7490, 0xea7a2f}, {"Kodak", 0xd97706, 0x7c4a1e},
+        {"Fuji", 0x10b981, 0x1e5f74}, {"Neon", 0xdb2777, 0x0ea5e9}, {"Hoài cổ", 0xb08968, 0x6b5b4d},
+        {"Đen trắng", 0xd4d4d8, 0x18181b}, {"Đêm xanh", 0x1d4ed8, 0x0b1026}, {"Nắng Cali", 0xfbbf24, 0xf97373},
+    };
+    int lc = cw >= 500 ? 5 : 3, nl = (int)(sizeof(lk) / sizeof(lk[0]));
+    CGFloat lw = (cw - (lc - 1) * 8) / lc;
+    self.lookTiles = [NSMutableArray array];
+    for (int i = 0; i < nl; i++) {
+        UIButton *b = [self tile:@(lk[i].name) sub:nil frame:CGRectMake((i % lc) * (lw + 8), y + (i / lc) * 56, lw, 48)
+                            from:lk[i].a to:lk[i].b action:@selector(look:)];
+        b.tag = i;
+        [home addSubview:b];
+        [self.lookTiles addObject:b];
+    }
+    y += ((nl + lc - 1) / lc) * 56 + 10;
+    UIButton *imp = [self buttonTitle:@"Nhập file PC" frame:CGRectMake(0, y, cw / 2 - 4, 46) action:@selector(pickFile)];
+    UIButton *def = [self buttonTitle:@"Mặc định" frame:CGRectMake(cw / 2 + 4, y, cw / 2 - 4, 46) action:@selector(reset)];
+    [home addSubview:imp];
+    [home addSubview:def];
+    self.status = [self label:@"" frame:CGRectMake(4, y + 52, cw - 8, 22)];
+    [home addSubview:self.status];
+    home.contentSize = CGSizeMake(cw, y + 78);
     [self tab:self.tabs[0]];
     [self refresh];
 }
@@ -1178,18 +1529,27 @@ static float neutral(int i) {
     for (int t = 0; t < 5; t++) {
         BOOL on = t == b.tag;
         self.pages[t].hidden = !on;
-        self.tabs[t].backgroundColor = on ? [self mint:0.9] : [UIK(UIColor) colorWithWhite:1 alpha:0.08];
+        self.tabs[t].backgroundColor = on ? [self mint:0.95] : [UIK(UIColor) colorWithWhite:1 alpha:0.06];
         [self.tabs[t] setTitleColor:on ? [UIK(UIColor) blackColor] : [UIK(UIColor) whiteColor] forState:UIControlStateNormal];
     }
 }
-- (void)compareStart { gCfg.enable = 0; }
-- (void)compareEnd { gCfg.enable = self.power.on ? 1 : 0; }
+// menu to nên lúc kéo thanh trượt / xem gốc thì làm trong suốt để thấy hình
+- (void)compareStart { gCfg.enable = 0; self.panel.alpha = 0.08; }
+- (void)compareEnd { gCfg.enable = self.power.on ? 1 : 0; self.panel.alpha = 0.97; }
+- (void)slideStart { self.panel.alpha = 0.4; }
+- (void)slideEnd { self.panel.alpha = 0.97; [self save]; }
+- (void)look:(UIButton *)b {
+    gCfg.lookId = (float)b.tag;
+    if (gCfg.lookAmt < 0.05f) gCfg.lookAmt = 1;
+    [self refresh];
+    [self save];
+}
 - (void)status_tick {
     static uint32_t last; static CFTimeInterval at;
     CFTimeInterval now = CACurrentMediaTime();
     double fps = at > 0 ? (gFrame - last) / (now - at) : 0;
     last = gFrame; at = now;
-    self.info.text = [NSString stringWithFormat:@"ENB  %.0f FPS", fps];
+    self.info.text = [NSString stringWithFormat:@"ENB  •  %.0f FPS", fps];
     // Chỉ đọc trạng thái nhiệt để hiển thị; tuyệt đối không can thiệp thermal throttling của iOS.
     BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
     self.hint.text = !self.power.on ? @"ENB đang tắt" : !gWorking ? @"ENB chưa xử lý được khung hình"
@@ -1208,6 +1568,11 @@ static float neutral(int i) {
 - (void)refresh {
     self.power.on = gCfg.enable > 0.5f;
     for (int i = 0; i < (int)self.sliders.count; i++) [self show:i];
+    for (UIButton *b in self.lookTiles) {
+        BOOL on = b.tag == (int)(gCfg.lookId + 0.5f);
+        b.layer.borderWidth = on ? 3 : 0;
+        b.layer.borderColor = [UIK(UIColor) whiteColor].CGColor;
+    }
 }
 - (void)slide:(UISlider *)s {
     int i = (int)s.tag;
@@ -1234,7 +1599,7 @@ static float neutral(int i) {
     NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\n", gCfg.enable > 0.5f, gFov];
     for (int i = 0; i < ITEM_N; i++) [t appendFormat:@"%s=%.4f\n", kItems[i].key, *itemValue(i)];
     if (gMapUserX) [t appendFormat:@"mapleft=%.4f\nmapright=%.4f\n", gCfg.mapL, gCfg.mapR];
-    [t appendFormat:@"maptop=%.4f\n", gCfg.mapT];
+    [t appendFormat:@"maptop=%.4f\nlook=%d\n", gCfg.mapT, (int)(gCfg.lookId + 0.5f)];
     NSError *err = nil;
     if (![t writeToFile:iniPath() atomically:YES encoding:NSUTF8StringEncoding error:&err]) ENBLog(@"không lưu được enb.ini: %@", err);
     self.seen = iniDate();
@@ -1245,6 +1610,7 @@ static float neutral(int i) {
     gCfg = gDefault;
     applyPreset((int)b.tag);
     gCfg.enable = on;
+    for (UIButton *x in self.presetTiles) { x.layer.borderWidth = x == b ? 3 : 0; x.layer.borderColor = [UIK(UIColor) whiteColor].CGColor; }
     [self refresh];
     [self save];
 }
@@ -1284,7 +1650,7 @@ static float neutral(int i) {
         for (NSString *line in [low componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
             NSString *k = [[line componentsSeparatedByString:@"="].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
             if (![line containsString:@"="]) continue;
-            if ([k isEqualToString:@"preset"] || [k isEqualToString:@"enable"]) n++;
+            if ([k isEqualToString:@"preset"] || [k isEqualToString:@"enable"] || [k isEqualToString:@"look"]) n++;
             for (int i = 0; i < ITEM_N; i++) if ([k isEqualToString:@(kItems[i].key)]) n++;
         }
     }
@@ -1296,7 +1662,9 @@ static float neutral(int i) {
 }
 - (void)toggle {
     self.panel.hidden = !self.panel.hidden;
-    self.button.alpha = self.panel.hidden ? 0.35 : 0.9;
+    self.button.hidden = !self.panel.hidden;           // menu đang mở thì giấu nút cho khỏi che
+    self.panel.alpha = 0.97;
+    if (gCfg.enable < 0.5f && self.panel.hidden && self.power.on) gCfg.enable = 1;
     [self refresh];
 }
 - (void)drag:(UIPanGestureRecognizer *)g {
@@ -1317,7 +1685,11 @@ static float neutral(int i) {
         reloadConfig();
         if (!self.panel.hidden) [self refresh];
     }
-    if (self.panel && !self.panel.hidden) [self status_tick];
+    carConnect();
+    if (self.panel && !self.panel.hidden) {
+        [self status_tick];
+        if (gCfg.carRain > 0) self.hint.text = carStatus();
+    }
     UIWindow *win = nil;
     for (UIScene *s in ((UIApplication *)[UIK(UIApplication) sharedApplication]).connectedScenes) {
         if (![s isKindOfClass:UIK(UIWindowScene)]) continue;
@@ -1325,6 +1697,13 @@ static float neutral(int i) {
     }
     if (!win) win = ((UIApplication *)[UIK(UIApplication) sharedApplication]).windows.firstObject;
     if (!win) return;
+    if (self.button && (self.built.width != win.bounds.size.width || self.built.height != win.bounds.size.height)) {      // xoay máy / đổi tỉ lệ: dựng lại
+        BOOL open = !self.panel.hidden;
+        [self.panel removeFromSuperview]; [self.button removeFromSuperview];
+        self.button = nil;
+        [self buildInWindow:win];
+        self.panel.hidden = !open; self.button.hidden = open;
+    }
     if (!self.button) [self buildInWindow:win];
     if (self.button.superview != win) { [win addSubview:self.panel]; [win addSubview:self.button]; }
     [win bringSubviewToFront:self.panel];
