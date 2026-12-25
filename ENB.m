@@ -1,4 +1,5 @@
-// ENB.m v14: hạt dày 0.7, cỡ 0.6, nước loang nhẹ, hạt bắn trên nóc / capo.
+// ENB.m v15: chặn hạt to sát camera, hạt không phình khi lại gần.
+// ENB.m v14: hạt dày 0.7, cỡ 0.35, thu nhỏ các lớp hạt, nước loang nhẹ, hạt bắn trên nóc / capo.
 // ENB.m v13: giọt chảy xuống rõ hơn (nhiều vệt, nhanh hơn), bớt dày.
 // ENB.m v12: giọt ở khoảng cách thường hiện thành đốm sáng dày như ảnh mẫu.
 // ENB.m v11: giọt mưa thật hơn (tụ đám, méo, đổ bóng, sơn ướt bóng).
@@ -45,7 +46,7 @@ typedef struct {
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.60f, .dropSpeed = 0.80f,
+    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.35f, .dropSpeed = 0.80f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -222,7 +223,7 @@ float mapFade(float2 uv, constant Params &p) {
         float v = (0.05f + 0.14f * h) * (0.65f + 0.35f * sin(t * (1.3f + h) + h * 20.0f));   // chảy giật từng nhịp
         float y = fract((m.y + t * (0.10f + 0.24f * h) + v * 0.3f + h * 7.0f) / 0.75f) * 0.75f - 0.1f;
         float x = (fract(m.x / 0.062f) - 0.5f) * 0.062f + 0.004f * sin(m.y * 37.0f + h * 6.3f) + 0.0015f * sin(m.y * 101.0f);
-        float rx = max(0.0055f, fw * 1.0f);
+        float rx = clamp(0.0040f, fw * 0.9f, fw * 2.5f);      // đầu giọt chảy cũng có trần
         float2 d = float2(x / rx, y / (rx * (y > 0.0f ? 2.3f : 1.3f)));
         if (length(d) < 1.0f) return float3(d, 1.0f - smoothstep(0.7f, 1.0f, length(d)));
         float fade = step(0.0f, y) * (1.0f - smoothstep(0.03f, 0.36f, y));
@@ -278,7 +279,7 @@ float mapFade(float2 uv, constant Params &p) {
         if (h < keep) return float3(0.0f);
         float h2 = fract(h * 57.31f), h3 = fract(h * 113.7f), h4 = fract(h * 271.9f);
         float size = r0 + (r1 - r0) * h3 * h3 * h3 * 1.5f;                // nhiều giọt nhỏ, ít giọt to
-        float re = max(size, fw * 0.85f);                              // ở xa vẫn còn là một chấm, không nhấp nháy
+        float re = max(min(size, fw * 3.5f), fw * 0.85f);      // trần cỡ: bán kính tối đa 3.5 pixel                              // ở xa vẫn còn là một chấm, không nhấp nháy
         float2 d = (fract(g) - 0.5f - (float2(h2, h4) - 0.5f) * 0.6f) * (cell / re);
         float r = length(d) * (1.0f + 0.10f * sin(atan2(d.y, d.x) * 3.0f + h * 30.0f));
         float aa = clamp(fw / re, 0.10f, 0.6f);
@@ -293,9 +294,9 @@ float mapFade(float2 uv, constant Params &p) {
         m += float2(vnoise(m * 190.0f), vnoise(m * 190.0f + 31.0f)) * 0.0046f - 0.0023f;   // viền méo, không tròn đều
         float keep = 1.0f - amount + (vnoise(m * 7.0f) - 0.5f) * 0.75f;                   // chỗ dày chỗ thưa
         float k = scale / 0.52f;                       // 0.52 = cỡ chuẩn của QuantV
-        float3 best = dropLayer(m, t, 0.058f, keep, 0.0072f * k, 0.0125f * k, fw);
+        float3 best = dropLayer(m, t, 0.058f, keep, 0.0032f * k, 0.0050f * k, fw);
         if (best.z < 0.5f) {
-            float3 mid = dropLayer(m + float2(3.17f, 1.73f), t * 1.3f, 0.024f, keep, 0.0030f * k, 0.0062f * k, fw);
+            float3 mid = dropLayer(m + float2(3.17f, 1.73f), t * 1.3f, 0.024f, keep, 0.0024f * k, 0.0048f * k, fw);
             if (mid.z > best.z) best = mid;
         }
         if (best.z < 0.5f && fw < 0.009f) {
@@ -510,6 +511,7 @@ float mapFade(float2 uv, constant Params &p) {
                 if (mi > m) { m = mi; hit = i; Q = q3; }
             }
             m *= 1.0f - mapFade(uv, p);
+            m *= smoothstep(0.9f, 1.5f, -P.z);                 // sát camera (mặt, áo, viền đen) thì không vẽ giọt
             if (car.info.y > 0.5f) c = mix(c, float3(1.0f, 0.1f, 0.1f), m * 0.6f);
             if (m > 0.001f) {
                 float3 Nv = normalize(cross(posCar(dep, uv + float2(px.x * 2.0f, 0.0f), aspect, p, car) - P,
@@ -521,7 +523,8 @@ float mapFade(float2 uv, constant Params &p) {
                 // chọn một mặt chiếu (trộn ba mặt làm hạt bị nhân đôi, mờ)
                 bool top = an.z >= an.x && an.z >= an.y;
                 float2 sq = top ? Q.xy : (an.x > an.y ? Q.yz : Q.xz);
-                float3 dr = dropCell(sq, tm, fw, p.dropAmount, p.dropSize);
+                float szK = p.dropSize * clamp(-P.z / 4.0f, 0.35f, 1.0f);
+                float3 dr = dropCell(sq, tm, fw, p.dropAmount, szK);
                 float3 run = float3(0.0f);
                 if (!top) run = runner(sq, tm * p.dropSpeed, fw);                                // thành xe: chảy thẳng xuống
                 else if (abs(N.y) > 0.12f) run = runner(float2(Q.x, -Q.y * sign(N.y)), tm * 0.7f * p.dropSpeed, fw);
@@ -536,7 +539,7 @@ float mapFade(float2 uv, constant Params &p) {
                 c = mix(c, c * c * (3.0f - 2.0f * c), 0.40f * k) * (1.0f - 0.08f * k);
                 c += max(c - around, float3(0.0f)) * (0.45f * k);
                 if (fw < 0.004f) {                                                 // ở gần: mỗi giọt đổ bóng xuống sơn
-                    float sh = dropCell(sq + float2(-0.0025f, 0.0048f), tm, fw, p.dropAmount, p.dropSize).z;
+                    float sh = dropCell(sq + float2(-0.0025f, 0.0048f), tm, fw, p.dropAmount, szK).z;
                     c *= 1.0f - 0.34f * k * sh * (1.0f - saturate(dr.z));
                 }
                 // màng nước loang: làm nhoè lượn sóng cảnh phản chiếu, hơi sẫm và bóng
@@ -910,16 +913,28 @@ static void applyPreset(int n) {
     }
     else if (n == 17) { // QuantV: lấy số từ file cài đặt của QuantV (enbseries.ini và enbseries/*.fx.ini)
         applyPreset(6); gCfg.lookId = 0;
-        // màu: QuantV giữ màu gốc của game (Brightness 1, Gamma 1, Saturation 1, Contrast 0, tắt Levels / LUT / adaptation)
-        gCfg.exposure = 1.0f; gCfg.adapt = 0.0f; gCfg.contrast = 1.0f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.0f; gCfg.highlights = 0.0f;
-        gCfg.saturation = 1.0f; gCfg.vibrance = 0.0f; gCfg.temperature = 0.0f; gCfg.tealOrange = 0.0f; gCfg.levels = 0.0f;
-        gCfg.filmic = 0.0f; gCfg.agx = 0.0f; gCfg.hdr = 0.0f; gCfg.halation = 0.0f; gCfg.skyBoost = 0.0f; gCfg.sunGlow = 0.0f;
-        gCfg.nightBright = 0.0f; gCfg.nightBloom = 0.0f;
-        gCfg.sharpen = 1.8f; gCfg.cas = 0.0f; gCfg.clarity = 0.0f; gCfg.fxaa = 0.7f;      // Sharpen Day=1.8, FXAA SubPixel=0.7
-        gCfg.grain = 0.002f; gCfg.vignette = 0.30f;                                        // Noise 0.0021, Vignette 0.2996
+        // màu đậm và ấm hơn bản gốc của QuantV (bản gốc nhìn nhợt trên máy này)
+        gCfg.exposure = 0.98f; gCfg.adapt = 0.0f; gCfg.contrast = 1.10f; gCfg.gammaC = 1.0f; gCfg.shadows = -0.04f; gCfg.highlights = -0.18f;
+        gCfg.saturation = 1.12f; gCfg.vibrance = 0.28f; gCfg.temperature = 0.08f; gCfg.tealOrange = 0.14f; gCfg.levels = 0.25f;
+        gCfg.filmic = 0.20f; gCfg.agx = 0.0f; gCfg.hdr = 0.20f; gCfg.halation = 0.0f; gCfg.skyBoost = 0.55f; gCfg.sunGlow = 0.25f;
+        gCfg.nightBright = 0.0f; gCfg.nightBloom = 0.15f;
+        gCfg.sharpen = 1.5f; gCfg.cas = 0.0f; gCfg.clarity = 0.15f; gCfg.fxaa = 0.7f;      // Sharpen Day=1.8, FXAA SubPixel=0.7
+        gCfg.grain = 0.002f; gCfg.vignette = 0.18f;
         gCfg.bloom = 0.067f; gCfg.rays = 1.0f; gCfg.flare = 0.0f; gCfg.streak = 0.0f;      // Bloom 0.067, GodRays 1.0
         gCfg.ao = 0.5f; gCfg.gi = 0.2f;                                                    // AO 0.7 x 0.7, IL đêm 0.2
-        gCfg.carRain = 0.85f; gCfg.dropAmount = 0.70f; gCfg.dropSize = 0.60f; gCfg.dropSpeed = 0.80f;
+        gCfg.carRain = 0.85f; gCfg.dropAmount = 0.70f; gCfg.dropSize = 0.35f; gCfg.dropSpeed = 0.80f;
+    }
+    else if (n >= 18 && n <= 23) {   // 6 mức của QuantV: Hyper, Ultra, VeryHigh, High, Medium, Low
+        static const float ao[]   = { 0.60f, 0.55f, 0.50f, 0.45f, 0.35f, 0.0f };   // độ phân giải SSAO 1.0 -> 0.25, Low tắt
+        static const float gi[]   = { 0.28f, 0.24f, 0.20f, 0.16f, 0.10f, 0.0f };
+        static const float rays[] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.8f, 0.0f };
+        static const float aa[]   = { 0.90f, 0.80f, 0.70f, 0.60f, 0.50f, 0.40f };  // Hyper / Ultra bật MSAA
+        static const float drop[] = { 0.70f, 0.70f, 0.70f, 0.65f, 0.50f, 0.35f };
+        int i = n - 18;
+        applyPreset(17);
+        gCfg.ao = ao[i]; gCfg.gi = gi[i]; gCfg.rays = rays[i]; gCfg.fxaa = aa[i]; gCfg.dropAmount = drop[i];
+        if (i >= 4) { gCfg.hdr = 0.0f; gCfg.clarity = 0.0f; }          // máy yếu: bỏ bớt lượt đọc ảnh
+        if (i == 5) { gCfg.bloom = 0.04f; gCfg.nightBloom = 0.0f; }
     }
     else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.15f; gCfg.cas = 0.78f; gCfg.clarity = 0.28f; gCfg.fxaa = 0.12f; gCfg.deband = 0.38f; }   // PC crisp: nét rõ, hạn chế viền giả
 }
@@ -1762,6 +1777,9 @@ static float neutral(int i) {
         {"Documentary", "màu máy ảnh thật", 0x64745f, 0x343b32},
         {"Vivid tự nhiên", "tươi nhưng không gắt", 0x65a30d, 0x1e5260},
         {"QuantV", "số từ file gốc", 0x0f766e, 0x831843},
+        {"QV Hyper", "đẹp nhất, nặng", 0x7c3aed, 0x1e1033}, {"QV Ultra", "rất đẹp", 0x4f46e5, 0x14123a},
+        {"QV Very High", "mặc định", 0x0f766e, 0x0b2b2a}, {"QV High", "cân bằng", 0x15803d, 0x0c2a17},
+        {"QV Medium", "nhẹ hơn", 0xb45309, 0x2c1606}, {"QV Low", "mượt nhất", 0x64748b, 0x1e293b},
     };
     int pc = cw >= 500 ? 4 : 2, np = (int)(sizeof(pre) / sizeof(pre[0]));
     CGFloat pw = (cw - (pc - 1) * 8) / pc, y = 24;
