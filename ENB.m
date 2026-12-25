@@ -1,3 +1,7 @@
+// ENB.m v34: thêm công tắc "Dò camera (ghi log)".
+// ENB.m v33: giọt mưa không trượt khỏi xe khi đang chạy.
+// ENB.m v32: giọt ban đêm bớt nhựa; xe giữ nước đọng lâu hơn.
+// ENB.m v31: hết khung màu quanh mini map (trời, mộng mơ, sấm chớp áp đều màn hình).
 // ENB.m v30: log thêm định dạng depth.
 // ENB.m v29: thêm thanh "đồng bộ khi chạy" để giọt bám theo xe.
 // ENB.m v28: ban đêm giọt mưa bám trên xe hiện như ban ngày.
@@ -58,6 +62,7 @@ typedef struct {
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
+    float camProbe;    // chỉ CPU dùng: dò camera của game trong bộ đệm Metal, ghi ra log
 } ENBParams;
 
 static ENBParams gCfg = {
@@ -519,7 +524,7 @@ float mapFade(float2 uv, constant Params &p) {
 
         // trời sâu màu hơn
         if (p.skyBoost > 0.0f && p.hasDepth != 0u && sky0) {
-            float k = p.skyBoost * (1.0f - mapFade(uv, p));
+            float k = p.skyBoost;
             c = mix(float3(luma(c)), c, 1.0f + 0.35f * k);
             c *= mix(float3(1.0f), float3(0.86f, 0.94f, 1.04f), k * (1.0f - smoothstep(0.75f, 1.0f, luma(c))));
         }
@@ -659,7 +664,9 @@ float mapFade(float2 uv, constant Params &p) {
                     float2 bend = float2(-d.x, d.y) * (r * clamp(0.006f / fw, 1.0f, 14.0f)) * px;     // thấu kính
                     float3 lens = src.sample(smp, uv + bend, level(0.0f)).rgb;
                     float3 env = src.sample(smp, uv + float2(-d.x * 0.04f, -0.14f), level(max(3.0f + bias, 1.0f))).rgb;
-                    env = max(env, float3(0.36f, 0.39f, 0.45f) * p.night);   // ban đêm: giọt vẫn bắt sáng như bình thường
+                    // ban đêm: giọt bắt màu đèn quanh đó, không phủ sáng đều (nhìn như nhựa)
+                    float3 lamp = src.sample(smp, uv + float2(-d.x * 0.02f, -0.05f), level(max(5.0f + bias, 1.0f))).rgb;
+                    env = mix(env, max(env, lamp * 1.6f + 0.05f), p.night);
                     float edge = smoothstep(0.45f, 1.0f, r);
                     float below = smoothstep(0.15f, 0.85f, -d.y);
                     float3 water = mix(c, lens * 1.05f, 0.75f) * (1.0f - edge * (0.16f + 0.34f * below));        // viền mảnh, đáy đổ bóng
@@ -668,8 +675,9 @@ float mapFade(float2 uv, constant Params &p) {
                     float away = running ? 0.0f : smoothstep(0.0016f, 0.0042f, fw);                     // ở xa: cả giọt thành một đốm sáng như ảnh mẫu
                     float glint = 1.0f - smoothstep(0.04f, mix(0.40f, 1.15f, away), length(d - float2(-0.26f, 0.40f) * (1.0f - away)));
                     float spark = vnoise(sq * 55.0f);                                   // không phải giọt nào cũng loé
-                    water += (env * 1.3f + float3(0.08f, 0.09f, 0.11f)) * (glint * glint * (0.15f + 1.7f * spark * spark));
-                    water += float3(0.16f, 0.17f, 0.20f) * (away * glint * spark * spark * spark);
+                    float tip = pow(glint, mix(2.0f, 5.0f, p.night));                  // đêm: đốm phản sáng nhỏ và gọn
+                    water += (env * 1.3f + float3(0.08f, 0.09f, 0.11f) * (1.0f - 0.6f * p.night)) * (tip * (0.15f + 1.7f * spark * spark));
+                    water += float3(0.16f, 0.17f, 0.20f) * (away * glint * spark * spark * spark * (1.0f - 0.6f * p.night));
                     float farK = mix(1.0f, 0.62f, away);
                     c = mix(c, saturate(water), saturate(dr.z * k * 1.25f * farK));
                 }
@@ -718,7 +726,7 @@ float mapFade(float2 uv, constant Params &p) {
             float3 soft = (src.sample(smp, uv + o, level(ol)).rgb + src.sample(smp, uv - o, level(ol)).rgb
                          + src.sample(smp, uv + float2(o.x, -o.y), level(ol)).rgb + src.sample(smp, uv - float2(o.x, -o.y), level(ol)).rgb) * 0.25f;
             float3 scr = 1.0f - (1.0f - saturate(c)) * (1.0f - soft * soft);
-            c = mix(c, scr, p.orton * 0.7f * (1.0f - mapFade(uv, p)));
+            c = mix(c, scr, p.orton * 0.7f);
         }
 
         // sấm chớp khi mưa to: mỗi khoảng 7 giây có thể loé hai nhịp
@@ -729,7 +737,7 @@ float mapFade(float2 uv, constant Params &p) {
             if (h > 0.5f && t0 > 0.0f && t0 < 0.8f) {
                 float f = exp(-t0 * 18.0f) + 0.7f * step(0.22f, t0) * exp(-(t0 - 0.22f) * 10.0f);
                 bool sky = p.hasDepth != 0u && sky0;
-                c += float3(0.75f, 0.82f, 1.0f) * (f * p.lightning * (sky ? 0.55f : 0.20f) * (1.0f - mapFade(uv, p))) * (1.0f - saturate(c));
+                c += float3(0.75f, 0.82f, 1.0f) * (f * p.lightning * (sky ? 0.55f : 0.20f)) * (1.0f - saturate(c));
             }
         }
 
@@ -889,6 +897,10 @@ static uint64_t *nat(uint64_t hash, int n, const uint64_t *args) {
 #define NV(h, ...) nat(h, (int)(sizeof((uint64_t[]){__VA_ARGS__}) / 8), (uint64_t[]){__VA_ARGS__})
 static float dot3(V3 a, float x, float y, float z) { return a.x * x + a.y * y + a.z * z; }
 
+// camera mà ScriptHookV báo (vị trí, phải, trên, hướng nhìn): dùng làm mẫu để tìm bản gốc trong bộ đệm của game
+static float gCamRef[12];
+static volatile BOOL gCamRefOK;
+
 static void carScript(void) {
     float wet = 0, flow = 0, flowT = 0, stillT = 0;   // flow: còn mưa bao nhiêu; hai đồng hồ cho giọt chảy / giọt đọng
     CFTimeInterval last = CACurrentMediaTime();
@@ -899,7 +911,7 @@ static void carScript(void) {
         ENBCar out = {0};
         if (gCfg.carRain > 0 || gCfg.underglow > 0 || gCfg.wetRoad > 0 || gCfg.lightning > 0 || gCfg.motionBlur > 0) {
             float rain = gCfg.carAlways > 0.2f ? 1.0f : clampf(asF(*N0(0x96695E368AD855F3ULL)) * 1.6f, 0, 1);
-            wet += clampf(rain - wet, -dt / 120.0f, dt / 2.0f);        // ướt nhanh, khô hẳn sau khoảng 2 phút
+            wet += clampf(rain - wet, -dt / 300.0f, dt / 2.0f);        // ướt nhanh, khô hẳn sau khoảng 5 phút
             flow += clampf(rain - flow, -dt / 30.0f, dt / 3.0f);       // tạnh mưa: nước còn chảy thêm khoảng 30 giây
             flowT = fmodf(flowT + dt * (0.25f + 0.75f * flow), 3600.0f);   // càng ít mưa chảy càng chậm
             stillT = fmodf(stillT + dt * flow, 3600.0f);               // hết mưa thì giọt đọng đứng yên
@@ -918,6 +930,9 @@ static void carScript(void) {
             U[0] = R[1] * F[2] - R[2] * F[1];
             U[1] = R[2] * F[0] - R[0] * F[2];
             U[2] = R[0] * F[1] - R[1] * F[0];
+
+            { const float ref[12] = { cx, cy, cz, R[0], R[1], R[2], U[0], U[1], U[2], F[0], F[1], F[2] };
+              memcpy(gCamRef, ref, sizeof(ref)); gCamRefOK = YES; }
 
             // lấy mọi xe game đang có, giữ 16 xe gần camera nhất trong tầm nhìn
             static int all[512];
@@ -947,12 +962,14 @@ static void carScript(void) {
                 }
                 ENBBox *b = &out.box[n];
                 // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
-                static struct { uint64_t veh; V3 pos; CFTimeInterval at; } prev[256];
+                static struct { uint64_t veh; V3 pos; CFTimeInterval at; float t[3]; } prev[256];
                 unsigned pi = (unsigned)(veh % 256);
-                V3 now_pos = pos;
-                if (prev[pi].veh == veh && now - prev[pi].at < 0.1) {
+                V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
+                BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
+                if (seen) {
                     float mx_ = pos.x - prev[pi].pos.x, my_ = pos.y - prev[pi].pos.y, mz_ = pos.z - prev[pi].pos.z;
                     if (mx_ * mx_ + my_ * my_ + mz_ * mz_ < 25.0f) {
+                        mv.x = mx_; mv.y = my_; mv.z = mz_;
                         pos.x -= gCfg.carSync * mx_; pos.y -= gCfg.carSync * my_; pos.z -= gCfg.carSync * mz_;
                     }
                 }
@@ -965,8 +982,20 @@ static void carScript(void) {
                     rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
                     rows[i][3] = dot3(ax[i], cx - pos.x, cy - pos.y, cz - pos.z);
                 }
-                b->bmin[0] = mn.x; b->bmin[1] = mn.y; b->bmin[2] = mn.z;
-                b->bmax[0] = mx.x; b->bmax[1] = mx.y; b->bmax[2] = mx.z;
+                // rung nhỏ giữa các khung thì làm mượt để giọt không nhảy; thay đổi lớn (xoay cam) theo ngay
+                for (int i = 0; i < 3; i++) {
+                    float t = rows[i][3];
+                    if (seen) {
+                        float diff = t - prev[pi].t[i];
+                        t = prev[pi].t[i] + diff * clampf(fabsf(diff) / 0.25f, 0.15f, 1.0f);
+                    }
+                    prev[pi].t[i] = rows[i][3] = t;
+                }
+                // xe đang chạy: nới hộp theo hướng chạy để vùng phủ mưa không trượt khỏi thân xe
+                float gx = fminf(fabsf(dot3(r, mv.x, mv.y, mv.z)), 1.2f);
+                float gy = fminf(fabsf(dot3(f, mv.x, mv.y, mv.z)), 1.2f);
+                b->bmin[0] = mn.x - gx; b->bmin[1] = mn.y - gy; b->bmin[2] = mn.z;
+                b->bmax[0] = mx.x + gx; b->bmax[1] = mx.y + gy; b->bmax[2] = mx.z;
             }
             out.cam[0] = tanf(asF(*N0(0x80EC114669DAEFF4ULL)) * D * 0.5f);
             out.cam[1] = asF(*N0(0xD0082607100D7193ULL));
@@ -1191,6 +1220,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"wetroad"]) gCfg.wetRoad = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"lightning"]) gCfg.lightning = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"motionblur"]) gCfg.motionBlur = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"camprobe"]) gCfg.camProbe = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, -2.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
         else if ([k isEqualToString:@"carraindebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
@@ -1239,6 +1269,89 @@ static BOOL copyDepth(id<MTLCommandBuffer> cb, id<MTLTexture> from, id<MTLTextur
     [b copyFromTexture:from toTexture:*to];
     [b endEncoding];
     return b != nil;
+}
+
+#pragma mark - Dò camera trong bộ đệm (chỉ đọc, chỉ ghi log)
+
+static NSHashTable *gBufs;       // giữ yếu: không làm bộ đệm sống lâu hơn
+static os_unfair_lock gBufLock = OS_UNFAIR_LOCK_INIT;
+static void trackBuffer(id b) {
+    if (!b) return;
+    os_unfair_lock_lock(&gBufLock);
+    [gBufs addObject:b];
+    os_unfair_lock_unlock(&gBufLock);
+}
+typedef id (*NewBufIMP)(id, SEL, NSUInteger, MTLResourceOptions) __attribute__((ns_returns_retained));
+static NewBufIMP o_newBuf;
+__attribute__((ns_returns_retained)) static id h_newBuf(id s, SEL c, NSUInteger len, MTLResourceOptions opt) {
+    id b = o_newBuf(s, c, len, opt);
+    trackBuffer(b);
+    return b;
+}
+typedef id (*NoCopyIMP)(id, SEL, void *, NSUInteger, MTLResourceOptions, id) __attribute__((ns_returns_retained));
+static NoCopyIMP o_noCopy;
+__attribute__((ns_returns_retained)) static id h_noCopy(id s, SEL c, void *ptr, NSUInteger len, MTLResourceOptions opt, id dealloc) {
+    id b = o_noCopy(s, c, ptr, len, opt, dealloc);
+    trackBuffer(b);
+    return b;
+}
+static void hookBuffers(void) {
+    gBufs = [NSHashTable weakObjectsHashTable];
+    Class k = object_getClass(MTLCreateSystemDefaultDevice());
+    swizzle(k, @selector(newBufferWithLength:options:), (IMP)h_newBuf, (IMP *)&o_newBuf);
+    swizzle(k, @selector(newBufferWithBytesNoCopy:length:options:deallocator:), (IMP)h_noCopy, (IMP *)&o_noCopy);
+}
+
+// m trỏ tới 12 số: ma trận nghịch đảo view, xếp hàng (step = 1) hoặc xếp cột (step = 4)
+static BOOL matchAxis(const float *m, int step, const float *ref) {
+    float x = m[0], y = m[step], z = m[2 * step];
+    float len = x * x + y * y + z * z;
+    if (!(len > 0.98f && len < 1.02f)) return NO;
+    return fabsf(x * ref[0] + y * ref[1] + z * ref[2]) > 0.97f;
+}
+static void scanCamera(void) {
+    if (!gCamRefOK) { ENBLog(@"dò camera: chưa có camera từ ScriptHookV (cần bật Mưa trên xe)"); return; }
+    float ref[12];
+    memcpy(ref, gCamRef, sizeof(ref));
+    os_unfair_lock_lock(&gBufLock);
+    NSArray *all = gBufs.allObjects;
+    os_unfair_lock_unlock(&gBufLock);
+    NSUInteger bytes = 0, scanned = 0;
+    int hits = 0;
+    for (id<MTLBuffer> b in all) {
+        if (b.storageMode != MTLStorageModeShared || b.length < 64 || b.length > 64u << 20) continue;
+        const float *f = (const float *)b.contents;
+        if (!f) continue;
+        if (bytes + b.length > 256u << 20) break;
+        bytes += b.length; scanned++;
+        NSUInteger n = b.length / 4;
+        for (NSUInteger i = 3; i + 4 <= n && hits < 40; i++) {
+            // vị trí camera lệch không quá 3 m so với mẫu
+            if (!(fabsf(f[i] - ref[0]) < 3.0f)) continue;
+            const char *layout = NULL;
+            if (i >= 12 && i + 3 <= n && fabsf(f[i + 1] - ref[1]) < 3.0f && fabsf(f[i + 2] - ref[2]) < 3.0f &&
+                matchAxis(f + i - 12, 1, ref + 3) && matchAxis(f + i - 8, 1, ref + 6) && matchAxis(f + i - 4, 1, ref + 9))
+                layout = "hang";
+            else if (i + 9 <= n && fabsf(f[i + 4] - ref[1]) < 3.0f && fabsf(f[i + 8] - ref[2]) < 3.0f &&
+                matchAxis(f + i - 3, 4, ref + 3) && matchAxis(f + i - 2, 4, ref + 6) && matchAxis(f + i - 1, 4, ref + 9))
+                layout = "cot";
+            if (!layout) continue;
+            hits++;
+            NSUInteger at = layout[0] == 'h' ? i - 12 : i - 3;
+            ENBLog(@"dò camera: TRÚNG %s buf=%p len=%lu off=%lu nhãn=%@ lệch=%.3f", layout, b.contents,
+                   (unsigned long)b.length, (unsigned long)(at * 4), b.label, f[i] - ref[0]);
+        }
+    }
+    ENBLog(@"dò camera: xét %lu/%lu bộ đệm (%lu MB), trúng %d", (unsigned long)scanned, (unsigned long)all.count,
+           (unsigned long)(bytes >> 20), hits);
+}
+static void probeCamera(void) {          // gọi mỗi giây từ menu; quét 3 giây một lần, tối đa 20 lần
+    static int tick, runs;
+    static volatile BOOL busy;
+    if (gCfg.camProbe < 0.5f) { runs = 0; return; }
+    if (busy || runs >= 20 || ++tick % 3) return;
+    busy = YES; runs++;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { scanCamera(); } busy = NO; });
 }
 
 #pragma mark - Đếm draw và viewport
@@ -1591,6 +1704,7 @@ static const MenuItem kItems[] = {
     ITEM("motionblur", "Mờ chuyển động", motionBlur, 0, 1.5f, 3),
     ITEM("carlag", "Giọt: bù trễ xoay cam", carLag, 0, 4, 3),
     ITEM("carsync", "Giọt: đồng bộ khi chạy", carSync, -2, 2, 3),
+    ITEM("camprobe", "Dò camera (ghi log)", camProbe, 0, 1, 3),
     ITEM("carrainalways", "Mưa xe: luôn bật", carAlways, 0, 1, 3),
     ITEM("carraindebug", "Mưa xe: tô đỏ vùng xe", carDebug, 0, 1, 3),
     ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
@@ -2312,6 +2426,7 @@ static float neutral(int i) {
         if (!self.panel.hidden) [self refresh];
     }
     carConnect();
+    probeCamera();
     if (self.panel && !self.panel.hidden) {
         [self status_tick];
         if (gCfg.carRain > 0) self.hint.text = carStatus();
@@ -2349,6 +2464,7 @@ __attribute__((constructor)) static void enb_init(void) {
     Class l = [CAMetalLayer class];
     swizzle(l, @selector(setFramebufferOnly:), (IMP)h_setFBO, (IMP *)&o_setFBO);
     swizzle(l, @selector(nextDrawable), (IMP)h_next, (IMP *)&o_next);
+    hookBuffers();     // phải gắn sớm, trước khi game tạo bộ đệm
     // cài sau RainFX (1.5 giây) và trước SSR (3 giây): chỉnh màu sau phản chiếu, trước giọt mưa
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 9 * NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ install(); startMenu(); });
 }
