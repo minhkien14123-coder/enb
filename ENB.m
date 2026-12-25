@@ -33,7 +33,7 @@ typedef struct {
     float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
     float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
     float cas, hdr, halation, bleach, technicolor, skyBoost, sunGlow, agx;
-    float lookId, lookAmt, orton, gloss, golden, carRain, carAlways;
+    float lookId, lookAmt, orton, gloss, golden, carRain, carAlways, carDebug;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth;
 } ENBParams;
@@ -63,7 +63,7 @@ static NSString *shaderSource(void) {
         float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
         float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
         float cas; float hdr; float halation; float bleach; float technicolor; float skyBoost; float sunGlow; float agx;
-        float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways;
+        float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth;
     };
@@ -189,7 +189,8 @@ float mapFade(float2 uv, constant Params &p) {
     }
 
     // dữ liệu xe lấy từ ScriptHookV: 3 hàng đổi toạ độ camera -> toạ độ xe
-    struct Car { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; float4 cam; };
+    struct Box { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; };
+    struct Car { float4 cam; float4 info; Box box[16]; };
 
     float3 posCar(depth2d<float, access::read> d, float2 uv, float aspect, constant Params &p, constant Car &car) {
         float z = rawDepth(d, uv, p);
@@ -416,14 +417,23 @@ float mapFade(float2 uv, constant Params &p) {
         if (car.cam.w > 0.001f && p.hasDepth != 0u && !isSky(rawDepth(dep, uv, p), p)) {
             float3 P = posCar(dep, uv, aspect, p, car);
             float4 P1 = float4(P, 1.0f);
-            float3 Q = float3(dot(car.r0, P1), dot(car.r1, P1), dot(car.r2, P1));
-            float3 lo = Q - car.bmin.xyz, hi = car.bmax.xyz - Q;
-            float m = smoothstep(-0.06f, 0.0f, min(min(lo.x, lo.y), min(hi.x, min(hi.y, hi.z))))
-                    * smoothstep(0.28f, 0.45f, lo.z) * (1.0f - mapFade(uv, p));
+            float3 Q = float3(0.0f);
+            float m = 0.0f;
+            int hit = 0;
+            int count = (-P.z < 60.0f) ? min(int(car.info.x), 16) : 0;
+            for (int i = 0; i < count; ++i) {
+                float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
+                float3 lo = q3 - car.box[i].bmin.xyz, hi = car.box[i].bmax.xyz - q3;
+                float mi = smoothstep(-0.06f, 0.0f, min(min(lo.x, lo.y), min(hi.x, min(hi.y, hi.z))))
+                         * smoothstep(0.28f, 0.45f, lo.z);
+                if (mi > m) { m = mi; hit = i; Q = q3; }
+            }
+            m *= 1.0f - mapFade(uv, p);
+            if (car.info.y > 0.5f) c = mix(c, float3(1.0f, 0.1f, 0.1f), m * 0.6f);
             if (m > 0.001f) {
                 float3 Nv = normalize(cross(posCar(dep, uv + float2(px.x * 2.0f, 0.0f), aspect, p, car) - P,
                                             posCar(dep, uv - float2(0.0f, px.y * 2.0f), aspect, p, car) - P));
-                float3 N = normalize(float3(dot(car.r0.xyz, Nv), dot(car.r1.xyz, Nv), dot(car.r2.xyz, Nv)));
+                float3 N = normalize(float3(dot(car.box[hit].r0.xyz, Nv), dot(car.box[hit].r1.xyz, Nv), dot(car.box[hit].r2.xyz, Nv)));
                 float3 w = pow(abs(N), float3(4.0f));
                 w /= max(w.x + w.y + w.z, 1e-4f);
                 float t = p.time;
@@ -592,7 +602,9 @@ static void ENBLog(NSString *fmt, ...) {
 static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)); }
 
 // ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
-typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4], cam[4]; } ENBCar;
+#define ENB_MAX_CARS 16
+typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4]; } ENBBox;
+typedef struct { float cam[4], info[4]; ENBBox box[ENB_MAX_CARS]; } ENBCar;
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } V3;
 
 static os_unfair_lock gCarLock = OS_UNFAIR_LOCK_INIT;
@@ -604,6 +616,7 @@ static void (*shvWait)(uint32_t);
 static void (*shvInit)(uint64_t);
 static void (*shvPush)(uint64_t);
 static uint64_t *(*shvCall)(void);
+static int (*shvAllCars)(int *, int);
 
 static float asF(uint64_t v) { float f; memcpy(&f, &v, 4); return f; }
 static uint64_t *nat(uint64_t hash, int n, const uint64_t *args) {
@@ -626,41 +639,65 @@ static void carScript(void) {
         if (gCfg.carRain > 0) {
             float rain = gCfg.carAlways > 0.2f ? 1.0f : clampf(asF(*N0(0x96695E368AD855F3ULL)) * 1.6f, 0, 1);
             wet += clampf(rain - wet, -dt / 8.0f, dt / 2.0f);          // ướt nhanh, khô chậm
-            uint64_t ped = *N0(0xD80958FC74E988A6ULL);
-            if (wet > 0.01f && (uint32_t)*NV(0x997ABD671D25CA0BULL, ped, 0)) {
-                uint64_t veh = *NV(0x9A9112A0FE9A4713ULL, ped, 0);
+            const float D = (float)M_PI / 180.0f;
+            uint64_t *v = N0(0xA200EB1EE790F448ULL);
+            float cx = asF(v[0]), cy = asF(v[1]), cz = asF(v[2]);
+            v = NV(0x5B4E4C817FCC2DFBULL, 2);
+            float px = asF(v[0]) * D, ry = asF(v[1]) * D, yz = asF(v[2]) * D;
+            // hướng nhìn, phải, trên của camera
+            float F[3] = { -sinf(yz) * cosf(px), cosf(yz) * cosf(px), sinf(px) };
+            float R0[3] = { cosf(yz), sinf(yz), 0 };
+            float U0[3] = { R0[1] * F[2] - R0[2] * F[1], R0[2] * F[0] - R0[0] * F[2], R0[0] * F[1] - R0[1] * F[0] };
+            float R[3], U[3];
+            for (int i = 0; i < 3; i++) R[i] = R0[i] * cosf(ry) - U0[i] * sinf(ry);
+            U[0] = R[1] * F[2] - R[2] * F[1];
+            U[1] = R[2] * F[0] - R[0] * F[2];
+            U[2] = R[0] * F[1] - R[1] * F[0];
+
+            // lấy mọi xe game đang có, giữ 16 xe gần camera nhất trong tầm nhìn
+            static int all[512];
+            int total = wet > 0.01f ? shvAllCars(all, 512) : 0;
+            int near[ENB_MAX_CARS]; float dist[ENB_MAX_CARS]; int count = 0;
+            for (int k = 0; k < total && k < 512; k++) {
+                v = NV(0x3FEF770D40960D5AULL, (uint32_t)all[k], 1);
+                float dx = asF(v[0]) - cx, dy = asF(v[1]) - cy, dz = asF(v[2]) - cz;
+                float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                if (d > 50.0f || dx * F[0] + dy * F[1] + dz * F[2] < -6.0f) continue;
+                if (count == ENB_MAX_CARS && d >= dist[count - 1]) continue;   // đầy chỗ, xe này xa hơn
+                int j = count < ENB_MAX_CARS ? count++ : ENB_MAX_CARS - 1;
+                while (j > 0 && dist[j - 1] > d) { dist[j] = dist[j - 1]; near[j] = near[j - 1]; j--; }
+                dist[j] = d; near[j] = all[k];
+            }
+            for (int n = 0; n < count; n++) {
+                uint64_t veh = (uint32_t)near[n];
                 V3 f = {0}, r = {0}, u = {0}, pos = {0}, mn = {0}, mx = {0};
                 NV(0xECB2FC7235A7D137ULL, veh, (uint64_t)&f, (uint64_t)&r, (uint64_t)&u, (uint64_t)&pos);
                 uint64_t model = *NV(0x9F47B058362C84B5ULL, veh);
                 NV(0x03E8D3D5F549087AULL, model, (uint64_t)&mn, (uint64_t)&mx);
-                uint64_t *v = N0(0xA200EB1EE790F448ULL);
-                float cx = asF(v[0]) - pos.x, cy = asF(v[1]) - pos.y, cz = asF(v[2]) - pos.z;
-                v = NV(0x5B4E4C817FCC2DFBULL, 2);
-                const float D = (float)M_PI / 180.0f;
-                float px = asF(v[0]) * D, ry = asF(v[1]) * D, yz = asF(v[2]) * D;
-                // hướng nhìn, phải, trên của camera
-                float F[3] = { -sinf(yz) * cosf(px), cosf(yz) * cosf(px), sinf(px) };
-                float R0[3] = { cosf(yz), sinf(yz), 0 };
-                float U0[3] = { R0[1] * F[2] - R0[2] * F[1], R0[2] * F[0] - R0[0] * F[2], R0[0] * F[1] - R0[1] * F[0] };
-                float R[3], U[3];
-                for (int i = 0; i < 3; i++) R[i] = R0[i] * cosf(ry) - U0[i] * sinf(ry);
-                U[0] = R[1] * F[2] - R[2] * F[1];
-                U[1] = R[2] * F[0] - R[0] * F[2];
-                U[2] = R[0] * F[1] - R[1] * F[0];
+                ENBBox *b = &out.box[n];
                 V3 ax[3] = { r, f, u };
-                float *rows[3] = { out.r0, out.r1, out.r2 };
+                float *rows[3] = { b->r0, b->r1, b->r2 };
                 for (int i = 0; i < 3; i++) {
                     rows[i][0] = dot3(ax[i], R[0], R[1], R[2]);
                     rows[i][1] = dot3(ax[i], U[0], U[1], U[2]);
                     rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
-                    rows[i][3] = dot3(ax[i], cx, cy, cz);
+                    rows[i][3] = dot3(ax[i], cx - pos.x, cy - pos.y, cz - pos.z);
                 }
-                out.bmin[0] = mn.x; out.bmin[1] = mn.y; out.bmin[2] = mn.z;
-                out.bmax[0] = mx.x; out.bmax[1] = mx.y; out.bmax[2] = mx.z;
+                b->bmin[0] = mn.x; b->bmin[1] = mn.y; b->bmin[2] = mn.z;
+                b->bmax[0] = mx.x; b->bmax[1] = mx.y; b->bmax[2] = mx.z;
+            }
+            if (count) {
                 out.cam[0] = tanf(asF(*N0(0x80EC114669DAEFF4ULL)) * D * 0.5f);
                 out.cam[1] = asF(*N0(0xD0082607100D7193ULL));
                 out.cam[2] = asF(*N0(0xDFC8CBC606FDB0FCULL));
                 out.cam[3] = wet * gCfg.carRain;
+                out.info[0] = count;
+                out.info[1] = gCfg.carDebug > 0.2f ? 1.0f : 0.0f;
+            }
+            static CFTimeInterval logged;
+            if (now - logged > 5) {
+                logged = now;
+                ENBLog(@"mưa xe: ướt %.2f, tổng %d xe, đang phủ %d", wet, total, count);
             }
         }
         os_unfair_lock_lock(&gCarLock);
@@ -677,7 +714,8 @@ static void carConnect(void) {
     shvInit = (void (*)(uint64_t))dlsym(RTLD_DEFAULT, "nativeInit");
     shvPush = (void (*)(uint64_t))dlsym(RTLD_DEFAULT, "nativePush64");
     shvCall = (uint64_t *(*)(void))dlsym(RTLD_DEFAULT, "nativeCall");
-    if (!reg || !shvWait || !shvInit || !shvPush || !shvCall) return;
+    shvAllCars = (int (*)(int *, int))dlsym(RTLD_DEFAULT, "worldGetAllVehicles");
+    if (!reg || !shvAllCars || !shvWait || !shvInit || !shvPush || !shvCall) return;
     Dl_info di = {0};
     dladdr((const void *)&carScript, &di);
     reg(di.dli_fbase, carScript);
@@ -785,6 +823,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 8.0f);
         else if ([k isEqualToString:@"lookamt"]) gCfg.lookAmt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"orton"]) gCfg.orton = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"carraindebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carrainalways"]) gCfg.carAlways = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carrain"]) gCfg.carRain = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"gloss"]) gCfg.gloss = clampf(v, 0.0f, 1.0f);
@@ -1169,6 +1208,7 @@ static const MenuItem kItems[] = {
     ITEM("gloss", "Bóng sơn xe", gloss, 0, 1, 2),
     ITEM("carrain", "Mưa trên xe", carRain, 0, 1, 3),
     ITEM("carrainalways", "Mưa xe: luôn bật", carAlways, 0, 1, 3),
+    ITEM("carraindebug", "Mưa xe: tô đỏ vùng xe", carDebug, 0, 1, 3),
     ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
 };
 #define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
