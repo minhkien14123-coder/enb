@@ -22,7 +22,7 @@ jobs:
 
           ENB_SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
           if [ -n "$ENB_SRC" ]; then
-            sed -E 's/UIK\(([A-Za-z0-9_]+)\)/\1/g' "$ENB_SRC" > out/ENB_patched.m
+            sed -E 's/UIK\((UI[A-Za-z0-9_]+)\)/\1/g' "$ENB_SRC" > out/ENB_patched.m
             xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
               -isysroot "$SDK" -miphoneos-version-min=13.0 \
               -fobjc-arc -O2 -dynamiclib \
