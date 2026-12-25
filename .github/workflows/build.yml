@@ -1,8 +1,11 @@
-name: Build Dylibs
+name: Build & Release Dylibs
 
 on:
   push:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,20 +23,22 @@ jobs:
           mkdir -p out
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 
-          # Tìm và build ENB.m
+          # Build ENB.m (tự động vá UIK(UIColor) -> UIColor)
           ENB_SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
           if [ -n "$ENB_SRC" ]; then
             echo "Building $ENB_SRC -> ENB.dylib"
+            sed 's/UIK(UIColor)/UIColor/g' "$ENB_SRC" > out/ENB_patched.m
             xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
               -isysroot "$SDK" -miphoneos-version-min=13.0 \
               -fobjc-arc -O2 -dynamiclib \
               -install_name @rpath/ENB.dylib \
               -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
-              "$ENB_SRC" -o out/ENB.dylib
+              out/ENB_patched.m -o out/ENB.dylib
+            rm out/ENB_patched.m
             codesign -f -s - out/ENB.dylib
           fi
 
-          # Tìm và build KinhLai.m (nếu có trong repo)
+          # Build KinhLai.m (nếu có trong repo)
           KL_SRC=$(find . -maxdepth 3 -iname "KinhLai.m" | head -n 1)
           if [ -n "$KL_SRC" ]; then
             echo "Building $KL_SRC -> KinhLai.dylib"
@@ -51,8 +56,9 @@ jobs:
             exit 1
           fi
 
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@v4
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: iOS-Dylibs
-          path: out/*.dylib
+          tag_name: build-${{ github.run_number }}
+          name: Build #${{ github.run_number }}
+          files: out/*.dylib
