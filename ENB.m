@@ -1,3 +1,4 @@
+// ENB.m v16: giọt mưa cỡ 0.6 đọng trên xe, to dần rồi chảy xuống, để lại vệt ướt.
 // ENB.m v15: chặn hạt to sát camera, hạt không phình khi lại gần.
 // ENB.m v14: hạt dày 0.7, cỡ 0.35, thu nhỏ các lớp hạt, nước loang nhẹ, hạt bắn trên nóc / capo.
 // ENB.m v13: giọt chảy xuống rõ hơn (nhiều vệt, nhanh hơn), bớt dày.
@@ -46,7 +47,7 @@ typedef struct {
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.35f, .dropSpeed = 0.80f,
+    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.60f, .dropSpeed = 0.80f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -215,36 +216,46 @@ float mapFade(float2 uv, constant Params &p) {
         return float3(n.x * car.cam.x * aspect * L, n.y * car.cam.x * L, -L);
     }
 
-    // giọt đang chảy: đầu nhỏ, vệt mảnh đứt quãng phía trên (m.y tăng = hướng lên dốc). Đơn vị mét.
-    float3 runner(float2 m, float t, float fw) {
-        float col = floor(m.x / 0.062f);
-        float h = fract(sin(col * 91.345f) * 43758.5453f);
-        if (h < 0.55f) return float3(0.0f);
-        float v = (0.05f + 0.14f * h) * (0.65f + 0.35f * sin(t * (1.3f + h) + h * 20.0f));   // chảy giật từng nhịp
-        float y = fract((m.y + t * (0.10f + 0.24f * h) + v * 0.3f + h * 7.0f) / 0.75f) * 0.75f - 0.1f;
-        float x = (fract(m.x / 0.062f) - 0.5f) * 0.062f + 0.004f * sin(m.y * 37.0f + h * 6.3f) + 0.0015f * sin(m.y * 101.0f);
-        float rx = clamp(0.0040f, fw * 0.9f, fw * 2.5f);      // đầu giọt chảy cũng có trần
-        float2 d = float2(x / rx, y / (rx * (y > 0.0f ? 2.3f : 1.3f)));
-        if (length(d) < 1.0f) return float3(d, 1.0f - smoothstep(0.7f, 1.0f, length(d)));
-        float fade = step(0.0f, y) * (1.0f - smoothstep(0.03f, 0.36f, y));
-        float rt = max(0.0024f, fw * 0.75f);
-        float2 b = float2(x / rt, (fract(m.y / 0.009f) - 0.5f) * 0.009f / (rt * 2.6f));     // vệt gần liền
-        float a = (1.0f - smoothstep(0.55f, 1.0f, length(b))) * fade * 0.9f;
-        return float3(b * step(0.001f, a), a);
-    }
+    // giọt đọng rồi chảy: tụ tại chỗ cho to dần -> nặng quá thì trượt xuống (nhanh dần) -> để lại vệt nước.
+    // m.y tăng = hướng lên dốc, đơn vị mét. scale = 1 ứng với cỡ giọt 0.6.
+    // trả về xy = toạ độ trong giọt, z = độ đậm, w = vệt ướt phía sau.
+    float4 runner(float2 m, float t, float fw, float scale) {
+        float colW = 0.045f, rowH = 0.30f;
+        float col = floor(m.x / colW);
+        float hc = fract(sin(col * 91.345f) * 43758.5453f);
+        float gy = (m.y + hc * 7.0f) / rowH;                       // mỗi cột lệch một kiểu, không thẳng hàng
+        float row = floor(gy);
+        float h = fract(sin(dot(float2(col, row), float2(127.1f, 311.7f))) * 43758.5453f);
+        if (h < 0.35f) return float4(0.0f);
+        float h2 = fract(h * 57.31f), h3 = fract(h * 113.7f);
+        float u = fract(t / (4.0f + 5.0f * h2) + h3);             // 1 chu kỳ: đọng -> chảy -> khô
+        float s = saturate((u - 0.45f) / 0.45f);
+        float go = s * s + 0.025f * sin(s * 19.0f + h * 6.3f) * s * (1.0f - s);   // trượt giật nhẹ
+        float y = (gy - row) * rowH;
+        float y0 = rowH * (0.72f + 0.16f * h2);                    // chỗ giọt đọng
+        float yd = mix(y0, rowH * 0.08f, go);                      // vị trí giọt hiện tại
+        float x = (fract(m.x / colW) - 0.5f) * colW - (h3 - 0.5f) * 0.008f
+                  - 0.0035f * sin(m.y * 37.0f + hc * 6.3f) - 0.0012f * sin(m.y * 101.0f);
+        float grow = mix(0.45f, 1.0f, smoothstep(0.0f, 0.45f, u));
+        float rx = max(min(0.0075f * scale * (0.8f + 0.4f * h2) * grow, min(fw * 6.0f, 0.012f)), fw * 0.9f);
+        float dry = 1.0f - smoothstep(0.90f, 1.0f, u);
+        float show = smoothstep(0.0f, 0.04f, u) * dry;
 
-    // nước loang: dải ướt phía sau giọt chảy, càng lên cao càng toả rộng rồi nhạt dần
-    // cùng công thức vị trí với runner() để dải ướt nối đúng vào giọt
-    float smear(float2 m, float t) {
-        float col = floor(m.x / 0.062f);
-        float h = fract(sin(col * 91.345f) * 43758.5453f);
-        if (h < 0.55f) return 0.0f;
-        float v = (0.05f + 0.14f * h) * (0.65f + 0.35f * sin(t * (1.3f + h) + h * 20.0f));
-        float y = fract((m.y + t * (0.10f + 0.24f * h) + v * 0.3f + h * 7.0f) / 0.75f) * 0.75f - 0.1f;
-        float x = (fract(m.x / 0.062f) - 0.5f) * 0.062f + 0.004f * sin(m.y * 37.0f + h * 6.3f) + 0.0015f * sin(m.y * 101.0f);
-        float up = saturate(y / 0.55f);
-        float wide = mix(0.005f, 0.022f, up) * (0.75f + 0.5f * fract(sin(floor(m.y / 0.021f) * 12.7f + col) * 437.5f));
-        return step(0.0f, y) * (1.0f - up) * (1.0f - smoothstep(wide * 0.35f, wide, abs(x)));
+        float up = y - yd;
+        float moving = smoothstep(0.0f, 0.25f, s);
+        float tall = up > 0.0f ? mix(1.1f, 2.1f, moving) : 1.1f;  // đứng yên thì tròn, chảy thì thành giọt lệ
+        float2 d = float2(x / rx, up / (rx * tall));
+        float len = length(d);
+
+        float behind = step(0.0f, up) * step(y, y0) * step(0.001f, s);
+        float tail = behind * (1.0f - smoothstep(0.02f, 0.20f, up)) * dry;
+        float wet = tail * (1.0f - smoothstep(rx * 0.5f, rx * 1.5f, abs(x)));
+
+        if (len < 1.0f && show > 0.0f) return float4(d, (1.0f - smoothstep(0.7f, 1.0f, len)) * show, wet);
+        float rt = max(rx * 0.32f, fw * 0.75f);                    // vệt giọt nhỏ còn sót lại
+        float2 b = float2(x / rt, (fract(m.y / 0.011f) - 0.5f) * 0.011f / (rt * 2.2f));
+        float a = (1.0f - smoothstep(0.55f, 1.0f, length(b))) * tail * 0.85f;
+        return float4(b * step(0.001f, a), a, wet);
     }
 
     // hạt mưa đập xuống nóc / capo: vòng nước nhỏ loé lên rồi tan
@@ -279,7 +290,7 @@ float mapFade(float2 uv, constant Params &p) {
         if (h < keep) return float3(0.0f);
         float h2 = fract(h * 57.31f), h3 = fract(h * 113.7f), h4 = fract(h * 271.9f);
         float size = r0 + (r1 - r0) * h3 * h3 * h3 * 1.5f;                // nhiều giọt nhỏ, ít giọt to
-        float re = max(min(size, fw * 3.5f), fw * 0.85f);      // trần cỡ: bán kính tối đa 3.5 pixel                              // ở xa vẫn còn là một chấm, không nhấp nháy
+        float re = max(min(size, fw * 5.0f), fw * 0.85f);      // trần cỡ: bán kính tối đa 5 pixel                              // ở xa vẫn còn là một chấm, không nhấp nháy
         float2 d = (fract(g) - 0.5f - (float2(h2, h4) - 0.5f) * 0.6f) * (cell / re);
         float r = length(d) * (1.0f + 0.10f * sin(atan2(d.y, d.x) * 3.0f + h * 30.0f));
         float aa = clamp(fw / re, 0.10f, 0.6f);
@@ -525,14 +536,13 @@ float mapFade(float2 uv, constant Params &p) {
                 float2 sq = top ? Q.xy : (an.x > an.y ? Q.yz : Q.xz);
                 float szK = p.dropSize * clamp(-P.z / 4.0f, 0.35f, 1.0f);
                 float3 dr = dropCell(sq, tm, fw, p.dropAmount, szK);
-                float3 run = float3(0.0f);
-                if (!top) run = runner(sq, tm * p.dropSpeed, fw);                                // thành xe: chảy thẳng xuống
-                else if (abs(N.y) > 0.12f) run = runner(float2(Q.x, -Q.y * sign(N.y)), tm * 0.7f * p.dropSpeed, fw);
-                if (run.z > 0.18f) dr = run;
                 float2 flow = top ? float2(Q.x, -Q.y * sign(N.y)) : sq;
-                float wetFilm = 0.0f;
-                if (!top) wetFilm = smear(flow, tm * p.dropSpeed);
-                else if (abs(N.y) > 0.12f) wetFilm = smear(flow, tm * 0.7f * p.dropSpeed);                                      // vệt chảy quét qua giọt đứng yên
+                float4 run = float4(0.0f);
+                if (!top) run = runner(flow, tm * p.dropSpeed, fw, szK / 0.6f);                       // thành xe: chảy thẳng xuống
+                else if (abs(N.y) > 0.12f) run = runner(flow, tm * 0.7f * p.dropSpeed, fw, szK / 0.6f);   // mặt dốc: chảy chậm hơn
+                float wetFilm = run.w;
+                dr.z *= 1.0f - 0.85f * wetFilm;                    // giọt chảy quét mất giọt nhỏ trên đường đi
+                if (run.z > 0.18f) dr = run.xyz;
                 float k = m * car.cam.w;
                 // sơn ướt: sẫm, tương phản và bóng hơn (phản sáng gắt lên)
                 float3 around = src.sample(smp, uv, level(max(4.0f + bias, 1.0f))).rgb;
@@ -922,7 +932,7 @@ static void applyPreset(int n) {
         gCfg.grain = 0.002f; gCfg.vignette = 0.18f;
         gCfg.bloom = 0.067f; gCfg.rays = 1.0f; gCfg.flare = 0.0f; gCfg.streak = 0.0f;      // Bloom 0.067, GodRays 1.0
         gCfg.ao = 0.5f; gCfg.gi = 0.2f;                                                    // AO 0.7 x 0.7, IL đêm 0.2
-        gCfg.carRain = 0.85f; gCfg.dropAmount = 0.70f; gCfg.dropSize = 0.35f; gCfg.dropSpeed = 0.80f;
+        gCfg.carRain = 0.85f; gCfg.dropAmount = 0.70f; gCfg.dropSize = 0.60f; gCfg.dropSpeed = 0.80f;
     }
     else if (n >= 18 && n <= 23) {   // 6 mức của QuantV: Hyper, Ultra, VeryHigh, High, Medium, Low
         static const float ao[]   = { 0.60f, 0.55f, 0.50f, 0.45f, 0.35f, 0.0f };   // độ phân giải SSAO 1.0 -> 0.25, Low tắt
