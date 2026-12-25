@@ -1,3 +1,4 @@
+// ENB.m v35: bù vị trí xe một khung để giọt không trôi lên khi chạy.
 // ENB.m v34: thêm công tắc "Dò camera (ghi log)".
 // ENB.m v33: giọt mưa không trượt khỏi xe khi đang chạy.
 // ENB.m v32: giọt ban đêm bớt nhựa; xe giữ nước đọng lâu hơn.
@@ -66,7 +67,7 @@ typedef struct {
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.60f, .dropSpeed = 0.80f, .carLag = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
+    .enable = 1, .carRain = 0.7f, .dropAmount = 0.70f, .dropSize = 0.60f, .dropSpeed = 0.80f, .carLag = 1.0f, .carSync = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -962,7 +963,7 @@ static void carScript(void) {
                 }
                 ENBBox *b = &out.box[n];
                 // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
-                static struct { uint64_t veh; V3 pos; CFTimeInterval at; float t[3]; } prev[256];
+                static struct { uint64_t veh; V3 pos; CFTimeInterval at; } prev[256];
                 unsigned pi = (unsigned)(veh % 256);
                 V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
                 BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
@@ -981,15 +982,6 @@ static void carScript(void) {
                     rows[i][1] = dot3(ax[i], U[0], U[1], U[2]);
                     rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
                     rows[i][3] = dot3(ax[i], cx - pos.x, cy - pos.y, cz - pos.z);
-                }
-                // rung nhỏ giữa các khung thì làm mượt để giọt không nhảy; thay đổi lớn (xoay cam) theo ngay
-                for (int i = 0; i < 3; i++) {
-                    float t = rows[i][3];
-                    if (seen) {
-                        float diff = t - prev[pi].t[i];
-                        t = prev[pi].t[i] + diff * clampf(fabsf(diff) / 0.25f, 0.15f, 1.0f);
-                    }
-                    prev[pi].t[i] = rows[i][3] = t;
                 }
                 // xe đang chạy: nới hộp theo hướng chạy để vùng phủ mưa không trượt khỏi thân xe
                 float gx = fminf(fabsf(dot3(r, mv.x, mv.y, mv.z)), 1.2f);
@@ -1221,7 +1213,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"lightning"]) gCfg.lightning = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"motionblur"]) gCfg.motionBlur = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"camprobe"]) gCfg.camProbe = clampf(v, 0.0f, 1.0f);
-        else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, -2.0f, 2.0f);
+        else if ([k isEqualToString:@"carsync2"]) gCfg.carSync = clampf(v, -2.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
         else if ([k isEqualToString:@"carraindebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carrainalways"]) gCfg.carAlways = clampf(v, 0.0f, 1.0f);
@@ -1703,7 +1695,7 @@ static const MenuItem kItems[] = {
     ITEM("lightning", "Sấm chớp", lightning, 0, 1, 3),
     ITEM("motionblur", "Mờ chuyển động", motionBlur, 0, 1.5f, 3),
     ITEM("carlag", "Giọt: bù trễ xoay cam", carLag, 0, 4, 3),
-    ITEM("carsync", "Giọt: đồng bộ khi chạy", carSync, -2, 2, 3),
+    ITEM("carsync2", "Giọt: đồng bộ khi chạy", carSync, -2, 2, 3),
     ITEM("camprobe", "Dò camera (ghi log)", camProbe, 0, 1, 3),
     ITEM("carrainalways", "Mưa xe: luôn bật", carAlways, 0, 1, 3),
     ITEM("carraindebug", "Mưa xe: tô đỏ vùng xe", carDebug, 0, 1, 3),
@@ -1807,7 +1799,7 @@ static float gStash[96];
 // giá trị "tắt" của từng mục; NAN = mục khoảng cách / cỡ, không có công tắc
 static float neutral(int i) {
     NSString *k = @(kItems[i].key);
-    if ([@[@"aoradius", @"dofstart", @"fogstart", @"dropamount", @"dropsize", @"dropspeed", @"carlag", @"carsync", @"glowhue"] containsObject:k]) return NAN;
+    if ([@[@"aoradius", @"dofstart", @"fogstart", @"dropamount", @"dropsize", @"dropspeed", @"carlag", @"carsync2", @"glowhue"] containsObject:k]) return NAN;
     return [@[@"contrast", @"gamma", @"exposure", @"saturation"] containsObject:k] ? 1 : 0;
 }
 
