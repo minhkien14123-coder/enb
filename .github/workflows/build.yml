@@ -1,11 +1,8 @@
-name: Build & Release Dylibs
+name: Build Dylibs
 
 on:
   push:
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,10 +20,8 @@ jobs:
           mkdir -p out
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 
-          # Build ENB.m (tự động vá UIK(UIColor) -> UIColor)
           ENB_SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
           if [ -n "$ENB_SRC" ]; then
-            echo "Building $ENB_SRC -> ENB.dylib"
             sed 's/UIK(UIColor)/UIColor/g' "$ENB_SRC" > out/ENB_patched.m
             xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
               -isysroot "$SDK" -miphoneos-version-min=13.0 \
@@ -38,10 +33,8 @@ jobs:
             codesign -f -s - out/ENB.dylib
           fi
 
-          # Build KinhLai.m (nếu có trong repo)
           KL_SRC=$(find . -maxdepth 3 -iname "KinhLai.m" | head -n 1)
           if [ -n "$KL_SRC" ]; then
-            echo "Building $KL_SRC -> KinhLai.dylib"
             xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
               -isysroot "$SDK" -miphoneos-version-min=13.0 \
               -fobjc-arc -O2 -dynamiclib \
@@ -51,14 +44,11 @@ jobs:
             codesign -f -s - out/KinhLai.dylib
           fi
 
-          if [ -z "$(ls -A out)" ]; then
-            echo "Không tìm thấy ENB.m hoặc KinhLai.m"
-            exit 1
-          fi
+          ls -lh out/
 
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Build #${{ github.run_number }}
-          files: out/*.dylib
+          name: Dylibs
+          path: out/*.dylib
+          if-no-files-found: error
