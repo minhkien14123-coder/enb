@@ -1,3 +1,5 @@
+// ENB.m v38: nước trên xe đang chạy bị gió tạt ra sau, tính riêng cho từng xe.
+// ENB.m v37: đang chạy thì nước mặt trên chảy về đuôi xe; làm mềm viền vùng mini map.
 // ENB.m v36: sửa bảng nhớ vị trí xe bị ghi đè (giọt mưa trượt khi xe chạy).
 // ENB.m v35: bù vị trí xe một khung để giọt không trôi lên khi chạy.
 // ENB.m v34: thêm công tắc "Dò camera (ghi log)".
@@ -154,8 +156,8 @@ static NSString *shaderSource(void) {
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
 float mapFade(float2 uv, constant Params &p) {
-    float f = 0.006f;
-    return smoothstep(p.mapL - f, p.mapL, uv.x) * (1.0f - smoothstep(p.mapR, p.mapR + f, uv.x)) * smoothstep(p.mapT - f * 1.6f, p.mapT, uv.y);
+    float f = 0.045f;   // viền chuyển rộng ra ngoài để không lộ khung
+    return smoothstep(p.mapL - f, p.mapL, uv.x) * (1.0f - smoothstep(p.mapR, p.mapR + f, uv.x)) * smoothstep(p.mapT - f * 2.0f, p.mapT, uv.y);
 }
 
     float bayer4(uint2 g) {
@@ -632,10 +634,23 @@ float mapFade(float2 uv, constant Params &p) {
                 float szK = p.dropSize * clamp(dist / 3.0f, 0.75f, 1.0f);
                 float3 dr = dropCell(sq, still, fw, amount, szK, true);
                 // mặt trên: chảy theo dốc trước / sau; gần phẳng thì nửa trước chảy ra trước, nửa sau chảy ra sau
-                float slope = abs(N.y) > 0.06f ? sign(N.y) : (Q.y >= 0.0f ? 1.0f : -1.0f);
+                float slope = (abs(N.y) > 0.06f ? sign(N.y) : (Q.y >= 0.0f ? 1.0f : -1.0f));
                 float2 flow = top ? float2(Q.x, -Q.y * slope) : sq;
                 float runScale = max(p.dropSize, 0.6f) / 0.6f;
-                float4 run = runner(flow, tm * (top ? 0.7f : 1.0f) * p.dropSpeed, fw, runScale, mix(1.06f, 0.45f, car.rain.z));
+                float thr = mix(1.06f, 0.45f, car.rain.z);
+                float blow = car.box[hit].bmax.w;                  // 0 = xe đứng, 1 = xe đang chạy
+                float4 run = float4(0.0f);
+                if (blow < 0.999f) run = runner(flow, tm * (top ? 0.7f : 1.0f) * p.dropSpeed, fw, runScale, thr);
+                if (blow > 0.001f) {
+                    // gió tạt: mặt trên chảy về đuôi xe, hông xe chảy xéo ra sau; vệt kéo dài hơn
+                    float2 wind = flow;
+                    if (top) wind = float2(Q.x + 0.006f * sin(Q.y * 23.0f), Q.y * 0.55f);
+                    else if (an.x > an.y) wind = float2(Q.y * 0.6f - Q.z * 0.8f, (Q.z * 0.6f + Q.y * 0.8f) * 0.65f);
+                    float4 gust = runner(wind, car.rain.w * p.dropSpeed, fw, runScale * 0.8f, thr);
+                    float a = run.z * (1.0f - blow), b = gust.z * blow;
+                    float trail = max(run.w * (1.0f - blow), gust.w * blow);
+                    run = float4(b > a ? gust.xy : run.xy, max(a, b), trail);
+                }
                 float wetFilm = run.w;
                 dr.z *= 1.0f - 0.85f * wetFilm;                    // giọt chảy quét mất giọt nhỏ trên đường đi
                 bool running = run.z > 0.18f;
@@ -917,7 +932,9 @@ static void carScript(void) {
             flow += clampf(rain - flow, -dt / 30.0f, dt / 3.0f);       // tạnh mưa: nước còn chảy thêm khoảng 30 giây
             flowT = fmodf(flowT + dt * (0.25f + 0.75f * flow), 3600.0f);   // càng ít mưa chảy càng chậm
             stillT = fmodf(stillT + dt * flow, 3600.0f);               // hết mưa thì giọt đọng đứng yên
-            out.rain[0] = flowT; out.rain[1] = stillT; out.rain[2] = flow;
+            static float runT;
+            runT = fmodf(runT + dt * 2.2f * flow, 3600.0f);            // đồng hồ riêng, nhanh hơn, cho nước lúc xe chạy
+            out.rain[0] = flowT; out.rain[1] = stillT; out.rain[2] = flow; out.rain[3] = runT;
             const float D = (float)M_PI / 180.0f;
             uint64_t *v = N0(0xA200EB1EE790F448ULL);
             float cx = asF(v[0]), cy = asF(v[1]), cz = asF(v[2]);
@@ -964,7 +981,7 @@ static void carScript(void) {
                 }
                 ENBBox *b = &out.box[n];
                 // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
-                static struct { uint64_t veh; V3 pos; CFTimeInterval at; } prev[256];
+                static struct { uint64_t veh; V3 pos; CFTimeInterval at; float speed, wind; } prev[256];
                 unsigned pi = (unsigned)((veh >> 8) % 256);   // byte thấp của handle hay trùng nhau, phải lấy chỉ số xe
                 V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
                 BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
@@ -975,6 +992,11 @@ static void carScript(void) {
                         pos.x -= gCfg.carSync * mx_; pos.y -= gCfg.carSync * my_; pos.z -= gCfg.carSync * mz_;
                     }
                 }
+                if (!seen) { prev[pi].speed = 0; prev[pi].wind = 0; }
+                else if (dt > 0.001f) prev[pi].speed += (sqrtf(mv.x * mv.x + mv.y * mv.y + mv.z * mv.z) / dt - prev[pi].speed) * fminf(dt * 4.0f, 1.0f);
+                float target = prev[pi].speed > 4.0f ? 1.0f : prev[pi].speed < 1.5f ? 0.0f : (prev[pi].wind > 0.5f ? 1.0f : 0.0f);
+                prev[pi].wind += clampf(target - prev[pi].wind, -dt * 0.8f, dt * 0.8f);   // chuyển dần, không giật
+                b->bmax[3] = prev[pi].wind;
                 prev[pi].veh = veh; prev[pi].pos = now_pos; prev[pi].at = now;
                 V3 ax[3] = { r, f, u };
                 float *rows[3] = { b->r0, b->r1, b->r2 };
