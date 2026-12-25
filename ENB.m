@@ -202,27 +202,42 @@ float mapFade(float2 uv, constant Params &p) {
 
     // giọt lớn chảy xuống, để lại vệt nước phía trên (m.y tăng = hướng lên dốc)
     float3 runner(float2 m, float t) {
-        float col = floor(m.x / 0.09f);
+        float col = floor(m.x / 0.11f);
         float h = fract(sin(col * 91.345f) * 43758.5453f);
-        float v = 0.10f + 0.28f * h;
-        float y = fract((m.y + t * v + h * 7.0f) / 0.7f) * 0.7f - 0.1f;
-        float x = (fract(m.x / 0.09f) - 0.5f + 0.18f * sin(m.y * 23.0f + h * 6.3f)) * 0.09f;
-        float2 d = float2(x / 0.014f, y / 0.022f);
-        float a = 1.0f - smoothstep(0.7f, 1.0f, length(d));
-        float tail = step(0.0f, y) * (1.0f - smoothstep(0.0f, 0.24f, y)) * (1.0f - smoothstep(0.003f, 0.008f, abs(x)));
-        return float3(d * a + float2(x / 0.008f, 0.0f) * tail * 0.4f, max(a, tail * 0.55f)) * step(0.3f, h);
+        float v = (0.07f + 0.25f * h) * (0.65f + 0.35f * sin(t * (1.3f + h) + h * 20.0f));   // chảy giật từng nhịp
+        float y = fract((m.y + t * (0.07f + 0.25f * h) + v * 0.3f + h * 7.0f) / 0.9f) * 0.9f - 0.1f;
+        float x = (fract(m.x / 0.11f) - 0.5f) * 0.11f + 0.006f * sin(m.y * 31.0f + h * 6.3f) + 0.003f * sin(m.y * 83.0f);
+        float2 d = float2(x / 0.011f, y / (y > 0.0f ? 0.022f : 0.013f));                      // đầu giọt hình quả lê
+        float on = step(0.45f, h);
+        if (length(d) < 1.0f) return float3(d, on * (1.0f - smoothstep(0.8f, 1.0f, length(d))));
+        // vệt: chuỗi hạt nhỏ còn đọng lại phía trên
+        float fade = step(0.0f, y) * (1.0f - smoothstep(0.05f, 0.34f, y));
+        float2 b = float2(x / 0.0045f, (fract(m.y / 0.019f) - 0.5f) * 0.019f / 0.0055f);
+        float a = (1.0f - smoothstep(0.7f, 1.0f, length(b))) * fade;
+        return float3(b * step(0.001f, a), a * on);
     }
 
-    // giọt mưa theo toạ độ 3D (mét): xy = hướng khúc xạ, z = độ phủ
-    float3 dropCell(float2 m, float t, float slide) {
-        m.y += t * slide;
-        float2 g = m / 0.07f;
+    // hạt nước tròn méo nhẹ, rải dày, mỗi hạt tự hiện rồi khô
+    float3 beads(float2 g, float t, float keep) {
         float2 id = floor(g);
         float h = fract(sin(dot(id, float2(127.1f, 311.7f))) * 43758.5453f);
-        float h2 = fract(h * 57.31f);
-        float2 d = (fract(g) - 0.5f - (float2(h, h2) - 0.5f) * 0.5f) / (0.12f + 0.2f * h2);
-        float a = (1.0f - smoothstep(0.7f, 1.0f, length(d))) * step(0.45f, h);
-        return float3(d * a, a);
+        float h2 = fract(h * 57.31f), h3 = fract(h * 113.7f);
+        float2 d = (fract(g) - 0.5f - (float2(h2, h3) - 0.5f) * 0.45f) / (0.10f + 0.19f * h3 * h3);
+        float ang = atan2(d.y, d.x);
+        float r = length(d) * (1.0f + 0.10f * sin(ang * 3.0f + h * 30.0f));
+        float life = fract(t * (0.04f + 0.08f * h2) + h);
+        float show = smoothstep(0.0f, 0.04f, life) * (1.0f - smoothstep(0.75f, 1.0f, life));
+        float a = (1.0f - smoothstep(0.82f, 1.0f, r)) * step(keep, h) * show;
+        return float3(d * step(0.001f, a), a);
+    }
+
+    float3 dropCell(float2 m, float t, float slide) {
+        m.y += t * slide * 0.15f;
+        float3 big = beads(m / 0.058f, t, 0.55f);
+        if (big.z > 0.05f) return big;
+        float3 small = beads(m / 0.024f + 17.0f, t * 1.6f, 0.45f);
+        small.z *= 0.85f;
+        return small;
     }
 
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
@@ -446,9 +461,19 @@ float mapFade(float2 uv, constant Params &p) {
                 }
                 if (run.z > dr.z) dr = run;
                 float k = m * car.cam.w;
-                float3 bent = src.sample(smp, uv - dr.xy * px * 9.0f, level(0.0f)).rgb;
-                float shine = saturate(-dr.y - dr.x * 0.5f);
-                c = mix(c, bent * 0.93f + 0.03f + shine * 0.4f, saturate(dr.z) * k);
+                // nước gần như trong suốt: chỉ bẻ cong cảnh sau và phản chiếu đúng ánh sáng đang có
+                float2 d = dr.xy;
+                float r = saturate(length(d));
+                float3 lens = src.sample(smp, uv + float2(d.x, -d.y) * px * (18.0f * (0.25f + r * r)), level(0.0f)).rgb;
+                float3 env = src.sample(smp, uv + float2(-d.x * 0.05f, -0.11f - d.y * 0.04f), level(max(2.0f + bias, 1.0f))).rgb;
+                float edge = smoothstep(0.55f, 1.0f, r);
+                float3 water = lens * (1.0f - 0.30f * edge);
+                water = mix(water, env, 0.22f * edge * smoothstep(-0.2f, 0.8f, d.y));                 // mép trên soi trời / đèn
+                float glint = 1.0f - smoothstep(0.02f, 0.26f, length(d - float2(-0.28f, 0.45f)));
+                water += env * glint * glint * (0.25f + 2.2f * saturate(luma(env) - 0.35f));          // đốm sáng mang màu nguồn sáng
+                water += max(env - 0.5f, float3(0.0f)) * (p.night * 1.6f) * smoothstep(0.2f, 0.9f, -d.y) * (1.0f - edge);   // đêm: đèn tụ ở đáy giọt
+                c = mix(c, saturate(water), saturate(dr.z) * k * (0.72f + 0.28f * edge));
+                c *= 1.0f - 0.05f * k;                                                                   // bề mặt ướt sẫm hơn
             }
         }
 
@@ -1394,6 +1419,59 @@ static float neutral(int i) {
     return l;
 }
 
+// một lớp chuyển màu cho quả cầu; radial = toả tròn từ điểm a
+- (CAGradientLayer *)orbLayer:(CGRect)f colors:(NSArray *)colors from:(CGPoint)a to:(CGPoint)b radial:(BOOL)radial {
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = f;
+    g.colors = colors;
+    g.startPoint = a;
+    g.endPoint = b;
+    if (radial) g.type = @"radial";
+    g.cornerRadius = MIN(f.size.width, f.size.height) / 2;
+    return g;
+}
+
+// nút kiểu render 3D: thân cầu, ánh phản chiếu, viền sáng và bóng đổ
+- (UIButton *)orbButton:(CGRect)f {
+    UIButton *b = [UIK(UIButton) buttonWithType:UIButtonTypeCustom];
+    b.frame = f;
+    [b addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
+    CGFloat n = f.size.width;
+    id (^col)(CGFloat, CGFloat, CGFloat, CGFloat) = ^id(CGFloat r, CGFloat g, CGFloat bl, CGFloat a) {
+        return (__bridge id)[UIK(UIColor) colorWithRed:r green:g blue:bl alpha:a].CGColor;
+    };
+    CAGradientLayer *body = [self orbLayer:b.bounds
+                                    colors:@[col(0.75, 1.0, 0.95, 1), col(0.10, 0.70, 0.75, 1), col(0.05, 0.18, 0.42, 1), col(0.01, 0.03, 0.12, 1)]
+                                      from:CGPointMake(0.34, 0.28) to:CGPointMake(1.12, 1.08) radial:YES];
+    body.borderWidth = 1.2;
+    body.borderColor = [UIK(UIColor) colorWithRed:0.6 green:0.95 blue:1 alpha:0.65].CGColor;
+    CAGradientLayer *bounce = [self orbLayer:CGRectMake(n * 0.14, n * 0.62, n * 0.72, n * 0.34)
+                                      colors:@[col(1, 0.35, 0.85, 0), col(1, 0.45, 0.85, 0.55)]
+                                        from:CGPointMake(0.5, 0) to:CGPointMake(0.5, 1) radial:NO];
+    CAGradientLayer *gloss = [self orbLayer:CGRectMake(n * 0.18, n * 0.05, n * 0.64, n * 0.36)
+                                     colors:@[col(1, 1, 1, 0.9), col(1, 1, 1, 0.04)]
+                                       from:CGPointMake(0.5, 0) to:CGPointMake(0.5, 1) radial:NO];
+    for (CALayer *l in @[body, bounce, gloss]) [b.layer addSublayer:l];
+    CATextLayer *txt = [CATextLayer layer];
+    txt.frame = CGRectMake(0, n * 0.40, n, 20);
+    txt.string = @"ENB";
+    txt.fontSize = 15;
+    txt.font = (__bridge CFTypeRef)@"HelveticaNeue-CondensedBlack";
+    txt.alignmentMode = @"center";
+    txt.contentsScale = 3;
+    txt.foregroundColor = [UIK(UIColor) whiteColor].CGColor;
+    txt.shadowOpacity = 0.8;
+    txt.shadowRadius = 2;
+    txt.shadowOffset = CGSizeMake(0, 1.5);
+    [b.layer addSublayer:txt];
+    b.layer.shadowColor = [UIK(UIColor) colorWithRed:0.1 green:0.85 blue:0.9 alpha:1].CGColor;
+    b.layer.shadowOpacity = 0.75;
+    b.layer.shadowRadius = 9;
+    b.layer.shadowOffset = CGSizeMake(0, 4);
+    b.alpha = 0.92;
+    return b;
+}
+
 - (void)buildInWindow:(UIWindow *)win {
     CGFloat ww = win.bounds.size.width, wh = win.bounds.size.height;
     self.built = win.bounds.size;
@@ -1401,8 +1479,7 @@ static float neutral(int i) {
     CGFloat W = MIN(ww - 2 * MAX(8, MAX(safe.left, safe.right) * 0.7), 880);
     CGFloat H = MIN(wh - 2 * MAX(8, safe.top), 620);
 
-    self.button = [self buttonTitle:@"ENB" frame:CGRectMake(ww - 60, 4, 52, 34) action:@selector(toggle)];
-    self.button.alpha = 0.35;
+    self.button = [self orbButton:CGRectMake(ww - 66, 6, 56, 56)];
     float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
     float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
     if (bx > 0 && by > 0 && bx < ww && by < wh) self.button.center = CGPointMake(bx, by);
