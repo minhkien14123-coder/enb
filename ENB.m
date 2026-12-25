@@ -1,3 +1,4 @@
+// ENB.m v36: sửa bảng nhớ vị trí xe bị ghi đè (giọt mưa trượt khi xe chạy).
 // ENB.m v35: bù vị trí xe một khung để giọt không trôi lên khi chạy.
 // ENB.m v34: thêm công tắc "Dò camera (ghi log)".
 // ENB.m v33: giọt mưa không trượt khỏi xe khi đang chạy.
@@ -964,7 +965,7 @@ static void carScript(void) {
                 ENBBox *b = &out.box[n];
                 // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
                 static struct { uint64_t veh; V3 pos; CFTimeInterval at; } prev[256];
-                unsigned pi = (unsigned)(veh % 256);
+                unsigned pi = (unsigned)((veh >> 8) % 256);   // byte thấp của handle hay trùng nhau, phải lấy chỉ số xe
                 V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
                 BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
                 if (seen) {
