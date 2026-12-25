@@ -1,3 +1,5 @@
+// ENB.m v28: ban đêm giọt mưa bám trên xe hiện như ban ngày.
+// ENB.m v26: thu hẹp viền vùng mini map (hết khung), bớt đọc ảnh / depth lặp lại; không đổi thông số đồ hoạ.
 // ENB.m v25: thêm đường ướt phản chiếu, sấm chớp, mờ chuyển động.
 // ENB.m v24: thêm 7 ô hiệu ứng nhanh, ô nào đang bật thì sáng và có viền.
 // ENB.m v23: đèn gầm xe (chỉnh độ sáng, màu, chế độ 7 màu).
@@ -142,7 +144,7 @@ static NSString *shaderSource(void) {
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
 float mapFade(float2 uv, constant Params &p) {
-    float f = 0.025f;
+    float f = 0.006f;
     return smoothstep(p.mapL - f, p.mapL, uv.x) * (1.0f - smoothstep(p.mapR, p.mapR + f, uv.x)) * smoothstep(p.mapT - f * 1.6f, p.mapT, uv.y);
 }
 
@@ -361,13 +363,17 @@ float mapFade(float2 uv, constant Params &p) {
         float3 c = float3(base.r, base.g, base.b);
         float2 q = (uv - float2(0.5f)) * 2.0f;
         float bias = log2(size.y / 1290.0f);                 // bù mip theo độ phân giải
+        float z0 = rawDepth(dep, uv, p);                     // depth tại pixel này, đọc một lần
+        bool sky0 = isSky(z0, p);
+        float3 P0 = posCar(dep, uv, aspect, p, car);
 
         float3 mip4 = src.sample(smp, uv, level(max(4.0f + bias, 1.0f))).rgb;
         // quang sai màu: chỉ lệch ở gần mép
-        float2 off = q * dot(q, q) * p.aberration;
-        float3 shifted = float3(src.sample(smp, uv - off, level(0.0f)).r, c.y, src.sample(smp, uv + off, level(0.0f)).b);
+        if (p.aberration > 0.0f) {
+            float2 off = q * dot(q, q) * p.aberration;
+            c = float3(src.sample(smp, uv - off, level(0.0f)).r, c.y, src.sample(smp, uv + off, level(0.0f)).b);
+        }
 
-        c = shifted;
         float3 m0 = base.rgb;
         float3 t0 = src.sample(smp, uv - float2(0.0f, px.y), level(0.0f)).rgb;
         float3 t1 = src.sample(smp, uv + float2(0.0f, px.y), level(0.0f)).rgb;
@@ -421,7 +427,7 @@ float mapFade(float2 uv, constant Params &p) {
 
         float3 beforeDepth = c;
         if (p.hasDepth != 0u) {
-            float z = rawDepth(dep, uv, p);
+            float z = z0;
             // xoá phông xa
             if (p.dof > 0.0f && !isSky(z, p)) {
                 float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
@@ -509,7 +515,7 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // trời sâu màu hơn
-        if (p.skyBoost > 0.0f && p.hasDepth != 0u && isSky(rawDepth(dep, uv, p), p)) {
+        if (p.skyBoost > 0.0f && p.hasDepth != 0u && sky0) {
             float k = p.skyBoost * (1.0f - mapFade(uv, p));
             c = mix(float3(luma(c)), c, 1.0f + 0.35f * k);
             c *= mix(float3(1.0f), float3(0.86f, 0.94f, 1.04f), k * (1.0f - smoothstep(0.75f, 1.0f, luma(c))));
@@ -527,7 +533,7 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // mờ chuyển động: theo hướng xoay camera, thêm mờ toả ra khi lao nhanh
-        if (p.motionBlur > 0.0f && (p.hasDepth == 0u || isSky(rawDepth(dep, uv, p), p) || linDepth(rawDepth(dep, uv, p), p) > 4.0f)) {
+        if (p.motionBlur > 0.0f && (p.hasDepth == 0u || sky0 || linDepth(z0, p) > 4.0f)) {
             float2 v = float2(car.motion.x / aspect, car.motion.y) * 0.7f
                      + (uv - float2(0.5f)) * (saturate((car.motion.z - 18.0f) / 40.0f) * 0.035f);
             v *= p.motionBlur;
@@ -541,8 +547,8 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // đường ướt: mặt nằm ngang phản chiếu cảnh phía trên (dò tia trên màn hình)
-        if (p.wetRoad > 0.0f && car.up.w > 0.01f && p.hasDepth != 0u && !isSky(rawDepth(dep, uv, p), p)) {
-            float3 W = posCar(dep, uv, aspect, p, car);
+        if (p.wetRoad > 0.0f && car.up.w > 0.01f && p.hasDepth != 0u && !sky0) {
+            float3 W = P0;
             float3 up = car.up.xyz;
             if (-W.z > 1.0f && -W.z < 45.0f) {
                 float3 nx = posCar(dep, uv + float2(px.x * 4.0f, 0.0f), aspect, p, car) - W;
@@ -582,8 +588,8 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // mưa bám trên xe: giọt nằm theo toạ độ của xe và chảy theo trọng lực
-        if (car.cam.w > 0.001f && p.hasDepth != 0u && !isSky(rawDepth(dep, uv, p), p)) {
-            float3 P = posCar(dep, uv, aspect, p, car);
+        if (car.cam.w > 0.001f && p.hasDepth != 0u && !sky0) {
+            float3 P = P0;
             float4 P1 = float4(P, 1.0f);
             float3 Q = float3(0.0f);
             float m = 0.0f;
@@ -650,6 +656,7 @@ float mapFade(float2 uv, constant Params &p) {
                     float2 bend = float2(-d.x, d.y) * (r * clamp(0.006f / fw, 1.0f, 14.0f)) * px;     // thấu kính
                     float3 lens = src.sample(smp, uv + bend, level(0.0f)).rgb;
                     float3 env = src.sample(smp, uv + float2(-d.x * 0.04f, -0.14f), level(max(3.0f + bias, 1.0f))).rgb;
+                    env = max(env, float3(0.36f, 0.39f, 0.45f) * p.night);   // ban đêm: giọt vẫn bắt sáng như bình thường
                     float edge = smoothstep(0.45f, 1.0f, r);
                     float below = smoothstep(0.15f, 0.85f, -d.y);
                     float3 water = mix(c, lens * 1.05f, 0.75f) * (1.0f - edge * (0.16f + 0.34f * below));        // viền mảnh, đáy đổ bóng
@@ -667,8 +674,8 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // đèn gầm: hắt màu xuống mặt đường và phần chân xe
-        if (p.underglow > 0.0f && car.info.x > 0.5f && p.hasDepth != 0u && !isSky(rawDepth(dep, uv, p), p)) {
-            float3 gP = posCar(dep, uv, aspect, p, car);
+        if (p.underglow > 0.0f && car.info.x > 0.5f && p.hasDepth != 0u && !sky0) {
+            float3 gP = P0;
             float g = 0.0f;
             int n = (-gP.z < 60.0f) ? min(int(car.info.x), 16) : 0;
             for (int i = 0; i < n; ++i) {
@@ -718,7 +725,7 @@ float mapFade(float2 uv, constant Params &p) {
             float t0 = p.time - cell * 7.0f - 1.0f - 4.0f * fract(h * 17.3f);
             if (h > 0.5f && t0 > 0.0f && t0 < 0.8f) {
                 float f = exp(-t0 * 18.0f) + 0.7f * step(0.22f, t0) * exp(-(t0 - 0.22f) * 10.0f);
-                bool sky = p.hasDepth != 0u && isSky(rawDepth(dep, uv, p), p);
+                bool sky = p.hasDepth != 0u && sky0;
                 c += float3(0.75f, 0.82f, 1.0f) * (f * p.lightning * (sky ? 0.55f : 0.20f) * (1.0f - mapFade(uv, p))) * (1.0f - saturate(c));
             }
         }
@@ -726,10 +733,12 @@ float mapFade(float2 uv, constant Params &p) {
         c *= p.exposure * p.autoExp;
 
         // tone điện ảnh (đường cong ACES), pha theo filmic
-        float3 lin = saturate(c) * saturate(c) * 0.6f;
-        float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
-        float3 film = float3(sqrt(saturate(aces.x / 0.673f)), sqrt(saturate(aces.y / 0.673f)), sqrt(saturate(aces.z / 0.673f)));
-        c = mix(c, film, p.filmic);
+        if (p.filmic > 0.0f) {
+            float3 lin = saturate(c) * saturate(c) * 0.6f;
+            float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
+            float3 film = float3(sqrt(saturate(aces.x / 0.673f)), sqrt(saturate(aces.y / 0.673f)), sqrt(saturate(aces.z / 0.673f)));
+            c = mix(c, film, p.filmic);
+        }
 
         // tone AgX rút gọn: vùng cháy sáng chuyển màu mượt
         if (p.agx > 0.0f) {
@@ -966,7 +975,7 @@ static void carScript(void) {
             static CFTimeInterval logged;
             if (now - logged > 5) {
                 logged = now;
-                ENBLog(@"mưa xe: ướt %.2f, tổng %d xe, đang phủ %d", wet, total, count);
+                ENBLog(@"mưa xe: mưa %.2f, ướt %.2f, tổng %d xe, đang phủ %d, depth %d, carrain %.2f", rain, wet, total, count, (int)gHasDepth, gCfg.carRain);
             }
         }
         os_unfair_lock_lock(&gCarLock);
