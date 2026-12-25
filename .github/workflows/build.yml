@@ -2,41 +2,38 @@ name: Build ENB.dylib
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-latest
-
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Compile ENB.dylib
         run: |
-          SRC=$(find . -maxdepth 3 \( -name "ENB.m" -o -name "ENB" \) | head -n 1)
+          mkdir -p out
+          SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
           if [ -z "$SRC" ]; then
-            echo "Không tìm thấy file nguồn ENB.m"
+            echo "Không tìm thấy file ENB.m"
             exit 1
           fi
-
-          # Tự động vá lỗi nhận nhầm CIColor của macro UIK(UIColor)
-          sed -i '' 's/\[UIK(UIColor) blackColor\]/((UIColor *)[UIK(UIColor) blackColor])/g' "$SRC"
-          sed -i '' 's/\[UIK(UIColor) whiteColor\]/((UIColor *)[UIK(UIColor) whiteColor])/g' "$SRC"
-
-          clang -x objective-c -shared -fobjc-arc -arch arm64 \
-            -miphoneos-version-min=14.0 \
-            -Wno-deprecated-declarations \
-            -isysroot $(xcrun --sdk iphoneos --show-sdk-path) \
-            -framework Foundation \
-            -framework UIKit \
-            -framework Metal \
-            -framework QuartzCore \
-            "$SRC" -o ENB.dylib
+          xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -miphoneos-version-min=13.0 \
+            -fobjc-arc -O2 -dynamiclib \
+            -install_name @rpath/ENB.dylib \
+            -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
+            "$SRC" -o out/ENB.dylib
+          codesign -f -s - out/ENB.dylib
 
       - name: Upload ENB.dylib Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ENB-iOS-arm64
-          path: ENB.dylib
+          name: ENB-dylib
+          path: out/ENB.dylib
