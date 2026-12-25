@@ -1,4 +1,4 @@
-name: Build ENB.dylib
+name: Build Dylibs
 
 on:
   push:
@@ -15,25 +15,44 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Compile ENB.dylib
+      - name: Compile Dylibs
         run: |
           mkdir -p out
-          SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
-          if [ -z "$SRC" ]; then
-            echo "Không tìm thấy file ENB.m"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+
+          # Tìm và build ENB.m
+          ENB_SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
+          if [ -n "$ENB_SRC" ]; then
+            echo "Building $ENB_SRC -> ENB.dylib"
+            xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
+              -isysroot "$SDK" -miphoneos-version-min=13.0 \
+              -fobjc-arc -O2 -dynamiclib \
+              -install_name @rpath/ENB.dylib \
+              -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
+              "$ENB_SRC" -o out/ENB.dylib
+            codesign -f -s - out/ENB.dylib
+          fi
+
+          # Tìm và build KinhLai.m (nếu có trong repo)
+          KL_SRC=$(find . -maxdepth 3 -iname "KinhLai.m" | head -n 1)
+          if [ -n "$KL_SRC" ]; then
+            echo "Building $KL_SRC -> KinhLai.dylib"
+            xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
+              -isysroot "$SDK" -miphoneos-version-min=13.0 \
+              -fobjc-arc -O2 -dynamiclib \
+              -install_name @rpath/KinhLai.dylib \
+              -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
+              "$KL_SRC" -o out/KinhLai.dylib
+            codesign -f -s - out/KinhLai.dylib
+          fi
+
+          if [ -z "$(ls -A out)" ]; then
+            echo "Không tìm thấy ENB.m hoặc KinhLai.m"
             exit 1
           fi
-          xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
-            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
-            -miphoneos-version-min=13.0 \
-            -fobjc-arc -O2 -dynamiclib \
-            -install_name @rpath/ENB.dylib \
-            -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
-            "$SRC" -o out/ENB.dylib
-          codesign -f -s - out/ENB.dylib
 
-      - name: Upload ENB.dylib Artifact
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ENB-dylib
-          path: out/ENB.dylib
+          name: iOS-Dylibs
+          path: out/*.dylib
