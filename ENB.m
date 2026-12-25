@@ -1436,39 +1436,45 @@ static float neutral(int i) {
     UIButton *b = [UIK(UIButton) buttonWithType:UIButtonTypeCustom];
     b.frame = f;
     [b addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
-    CGFloat n = f.size.width;
-    id (^col)(CGFloat, CGFloat, CGFloat, CGFloat) = ^id(CGFloat r, CGFloat g, CGFloat bl, CGFloat a) {
-        return (__bridge id)[UIK(UIColor) colorWithRed:r green:g blue:bl alpha:a].CGColor;
-    };
-    CAGradientLayer *body = [self orbLayer:b.bounds
-                                    colors:@[col(0.75, 1.0, 0.95, 1), col(0.10, 0.70, 0.75, 1), col(0.05, 0.18, 0.42, 1), col(0.01, 0.03, 0.12, 1)]
-                                      from:CGPointMake(0.34, 0.28) to:CGPointMake(1.12, 1.08) radial:YES];
-    body.borderWidth = 1.2;
-    body.borderColor = [UIK(UIColor) colorWithRed:0.6 green:0.95 blue:1 alpha:0.65].CGColor;
-    CAGradientLayer *bounce = [self orbLayer:CGRectMake(n * 0.14, n * 0.62, n * 0.72, n * 0.34)
-                                      colors:@[col(1, 0.35, 0.85, 0), col(1, 0.45, 0.85, 0.55)]
-                                        from:CGPointMake(0.5, 0) to:CGPointMake(0.5, 1) radial:NO];
-    CAGradientLayer *gloss = [self orbLayer:CGRectMake(n * 0.18, n * 0.05, n * 0.64, n * 0.36)
-                                     colors:@[col(1, 1, 1, 0.9), col(1, 1, 1, 0.04)]
-                                       from:CGPointMake(0.5, 0) to:CGPointMake(0.5, 1) radial:NO];
-    for (CALayer *l in @[body, bounce, gloss]) [b.layer addSublayer:l];
-    CATextLayer *txt = [CATextLayer layer];
-    txt.frame = CGRectMake(0, n * 0.40, n, 20);
-    txt.string = @"ENB";
-    txt.fontSize = 15;
-    txt.font = (__bridge CFTypeRef)@"HelveticaNeue-CondensedBlack";
-    txt.alignmentMode = @"center";
-    txt.contentsScale = 3;
-    txt.foregroundColor = [UIK(UIColor) whiteColor].CGColor;
-    txt.shadowOpacity = 0.8;
-    txt.shadowRadius = 2;
-    txt.shadowOffset = CGSizeMake(0, 1.5);
-    [b.layer addSublayer:txt];
-    b.layer.shadowColor = [UIK(UIColor) colorWithRed:0.1 green:0.85 blue:0.9 alpha:1].CGColor;
-    b.layer.shadowOpacity = 0.75;
-    b.layer.shadowRadius = 9;
-    b.layer.shadowOffset = CGSizeMake(0, 4);
-    b.alpha = 0.92;
+    CGFloat n = MIN(f.size.width, f.size.height);
+    b.backgroundColor = [UIK(UIColor) colorWithWhite:0.08 alpha:0.28];
+    b.layer.cornerRadius = n / 2.0;
+    b.layer.borderWidth = 1.2;
+    b.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.55].CGColor;
+    b.layer.shadowColor = [UIK(UIColor) blackColor].CGColor;
+    b.layer.shadowOpacity = 0.35;
+    b.layer.shadowRadius = 4;
+    b.layer.shadowOffset = CGSizeMake(0, 2);
+    b.layer.shadowPath = [UIK(UIBezierPath) bezierPathWithOvalInRect:b.bounds].CGPath;
+    b.accessibilityLabel = @"Mở menu chỉnh sửa ENB";
+    // Biểu tượng ba thanh tinh chỉnh, không dùng chữ.
+    CGFloat w = f.size.width, h = f.size.height;
+    UIBezierPath *lines = [UIK(UIBezierPath) bezierPath];
+    UIBezierPath *knobs = [UIK(UIBezierPath) bezierPath];
+    CGFloat positions[3] = {0.40, 0.63, 0.46};
+    for (int i = 0; i < 3; i++) {
+        CGFloat y = h * (0.32 + i * 0.18);
+        CGFloat x = w * positions[i];
+        CGFloat r = n * 0.065;
+        [lines moveToPoint:CGPointMake(w * 0.24, y)];
+        [lines addLineToPoint:CGPointMake(x - r, y)];
+        [lines moveToPoint:CGPointMake(x + r, y)];
+        [lines addLineToPoint:CGPointMake(w * 0.76, y)];
+        [knobs appendPath:[UIK(UIBezierPath) bezierPathWithOvalInRect:CGRectMake(x-r, y-r, 2*r, 2*r)]];
+    }
+    CAShapeLayer *icon = [CAShapeLayer layer];
+    icon.frame = b.bounds;
+    icon.path = lines.CGPath;
+    icon.fillColor = nil;
+    icon.strokeColor = [UIK(UIColor) whiteColor].CGColor;
+    icon.lineWidth = n * 0.035;
+    icon.lineCap = kCALineCapRound;
+    [b.layer addSublayer:icon];
+    CAShapeLayer *dots = [CAShapeLayer layer];
+    dots.frame = b.bounds;
+    dots.path = knobs.CGPath;
+    dots.fillColor = [UIK(UIColor) whiteColor].CGColor;
+    [b.layer addSublayer:dots];
     return b;
 }
 
