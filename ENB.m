@@ -1,4 +1,4 @@
-// ENB.m v6: menu lớn kiểu mới, 8 màu phim, Mộng mơ, Giờ vàng, Bóng sơn, xoá phông bokeh, bloom mịn.
+// ENB.m v8: Photoreal iOS – mở rộng 16 preset một chạm, gồm đêm, mưa, âm u, documentary và vivid tự nhiên; giữ nút tròn opacity 5%.
 // ENB.m v5 – PC-style visual suite: CAS sharpening, FXAA, deband, SSAO/GI, HDR, AgX, filmic tone, bloom, sun rays, lens flare, sky grade, depth effects.
 // Thermal safety: ENB does not lower its own effect settings when hot. iOS/game thermal protection remains enabled and cannot safely be disabled here.
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
@@ -773,11 +773,46 @@ static void applyPreset(int n) {
     else if (n == 3) { gCfg.vibrance = 0.35f; gCfg.saturation = 1.1f; gCfg.clarity = 0.35f; gCfg.contrast = 1.05f; }
     else if (n == 4) { gCfg.temperature = -0.3f; gCfg.saturation = 0.9f; gCfg.fog = 0.3f; gCfg.bloom = 0.1f; gCfg.shadows = 0.1f; }
     else if (n == 5) { gCfg.sharpen = 0.5f; gCfg.cas = 0.6f; gCfg.hdr = 0.4f; gCfg.halation = 0.25f; gCfg.skyBoost = 0.5f; gCfg.sunGlow = 0.5f; gCfg.agx = 0.25f; gCfg.ao = 0.55f; gCfg.bloom = 0.09f; }
-    else if (n == 6) { gCfg.sharpen = 0.95f; gCfg.cas = 0.68f; gCfg.clarity = 0.22f; gCfg.fxaa = 0.18f; gCfg.exposure = 1.02f; gCfg.adapt = 0.30f; gCfg.contrast = 1.04f; gCfg.gammaC = 1.0f; gCfg.shadows = 0.08f; gCfg.highlights = -0.16f; gCfg.hdr = 0.28f; gCfg.agx = 0.18f; gCfg.filmic = 0.24f; gCfg.saturation = 1.02f; gCfg.vibrance = 0.12f; gCfg.temperature = 0.06f; gCfg.tealOrange = 0.06f; gCfg.levels = 0.35f; gCfg.ao = 0.48f; gCfg.aoRadius = 0.85f; gCfg.gi = 0.18f; gCfg.bloom = 0.065f; gCfg.rays = 0.55f; gCfg.flare = 0.08f; gCfg.streak = 0.0f; gCfg.sunGlow = 0.28f; gCfg.halation = 0.06f; gCfg.skyBoost = 0.35f; gCfg.bleach = 0.0f; gCfg.technicolor = 0.0f; gCfg.vignette = 0.08f; gCfg.grain = 0.0f; gCfg.deband = 0.42f; gCfg.nightBright = 0.12f; gCfg.nightBloom = 0.22f; }   // kiểu QuantV
+    else if (n == 6) { // Photoreal iOS: ưu tiên màu và ánh sáng tự nhiên, tránh hiệu ứng phô
+        gCfg.sharpen = 0.72f; gCfg.cas = 0.52f; gCfg.clarity = 0.12f; gCfg.fxaa = 0.22f;
+        gCfg.exposure = 1.00f; gCfg.adapt = 0.22f; gCfg.contrast = 1.02f; gCfg.gammaC = 1.0f;
+        gCfg.shadows = 0.05f; gCfg.highlights = -0.22f; gCfg.hdr = 0.16f; gCfg.agx = 0.38f;
+        gCfg.filmic = 0.16f; gCfg.saturation = 1.00f; gCfg.vibrance = 0.07f; gCfg.temperature = 0.025f;
+        gCfg.tealOrange = 0.015f; gCfg.levels = 0.30f; gCfg.ao = 0.34f; gCfg.aoRadius = 0.72f; gCfg.gi = 0.08f;
+        gCfg.bloom = 0.042f; gCfg.rays = 0.24f; gCfg.flare = 0.025f; gCfg.streak = 0.0f;
+        gCfg.sunGlow = 0.16f; gCfg.halation = 0.025f; gCfg.skyBoost = 0.18f;
+        gCfg.bleach = 0.0f; gCfg.technicolor = 0.0f; gCfg.vignette = 0.045f; gCfg.grain = 0.0f;
+        gCfg.deband = 0.35f; gCfg.nightBright = 0.10f; gCfg.nightBloom = 0.12f;
+        gCfg.golden = 0.0f; gCfg.gloss = 0.0f; gCfg.orton = 0.0f;
+    }
     else if (n == 8) { applyPreset(6); gCfg.golden = 0.7f; gCfg.lookId = 8; gCfg.lookAmt = 0.45f; gCfg.bloom = 0.1f; gCfg.rays = 0.9f; gCfg.sunGlow = 0.55f; }   // giờ vàng
     else if (n == 9) { applyPreset(7); gCfg.gloss = 0.7f; gCfg.contrast = 1.09f; gCfg.vibrance = 0.2f; gCfg.vignette = 0.28f; gCfg.autofocus = 0.35f; }          // showroom
     else if (n == 10) { applyPreset(6); gCfg.orton = 0.45f; gCfg.sharpen = 0.8f; gCfg.bloom = 0.11f; gCfg.halation = 0.25f; gCfg.lookId = 3; gCfg.lookAmt = 0.5f; }  // mộng mơ
     else if (n == 11) { applyPreset(6); gCfg.lookId = 4; gCfg.lookAmt = 0.85f; gCfg.bloom = 0.13f; gCfg.streak = 0.6f; gCfg.nightBloom = 0.6f; gCfg.gloss = 0.4f; }   // cyberpunk
+    else if (n == 12) { // đêm tự nhiên: giữ chi tiết tối, không nâng sáng quá tay
+        applyPreset(6); gCfg.night = 1.0f; gCfg.nightBright = 0.16f; gCfg.nightBloom = 0.10f;
+        gCfg.exposure = 0.98f; gCfg.highlights = -0.24f; gCfg.bloom = 0.035f; gCfg.rays = 0.08f;
+        gCfg.temperature = -0.015f; gCfg.saturation = 0.96f; gCfg.vignette = 0.035f;
+    }
+    else if (n == 13) { // mưa chân thực: tông lạnh vừa, phản chiếu xe khi mưa
+        applyPreset(6); gCfg.temperature = -0.055f; gCfg.saturation = 0.94f; gCfg.vibrance = 0.04f;
+        gCfg.bloom = 0.055f; gCfg.nightBloom = 0.16f; gCfg.carRain = 0.85f;
+        gCfg.highlights = -0.28f; gCfg.fog = 0.08f; gCfg.dehaze = 0.08f;
+    }
+    else if (n == 14) { // trời âm u: tương phản dịu, giữ màu cây và vùng sáng
+        applyPreset(6); gCfg.temperature = -0.025f; gCfg.contrast = 0.98f; gCfg.saturation = 0.96f;
+        gCfg.highlights = -0.30f; gCfg.shadows = 0.09f; gCfg.bloom = 0.025f; gCfg.fog = 0.06f;
+    }
+    else if (n == 15) { // documentary: màu trung tính, gần máy ảnh đời thực
+        applyPreset(6); gCfg.filmic = 0.10f; gCfg.agx = 0.30f; gCfg.contrast = 1.015f;
+        gCfg.saturation = 0.97f; gCfg.vibrance = 0.035f; gCfg.temperature = 0.0f;
+        gCfg.sharpen = 0.68f; gCfg.cas = 0.46f; gCfg.bloom = 0.025f; gCfg.vignette = 0.015f;
+    }
+    else if (n == 16) { // vivid tự nhiên: màu tươi nhưng tránh neon
+        applyPreset(6); gCfg.saturation = 1.045f; gCfg.vibrance = 0.16f;
+        gCfg.contrast = 1.035f; gCfg.clarity = 0.18f; gCfg.sharpen = 0.82f;
+        gCfg.highlights = -0.20f; gCfg.bloom = 0.04f;
+    }
     else if (n == 7) { applyPreset(6); gCfg.sharpen = 1.15f; gCfg.cas = 0.78f; gCfg.clarity = 0.28f; gCfg.fxaa = 0.12f; gCfg.deband = 0.38f; }   // PC crisp: nét rõ, hạn chế viền giả
 }
 
@@ -1437,10 +1472,10 @@ static float neutral(int i) {
     b.frame = f;
     [b addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
     CGFloat n = MIN(f.size.width, f.size.height);
-    b.backgroundColor = [UIK(UIColor) colorWithWhite:0.08 alpha:0.28];
+    b.backgroundColor = [UIK(UIColor) colorWithWhite:0.08 alpha:0.05];
     b.layer.cornerRadius = n / 2.0;
     b.layer.borderWidth = 1.2;
-    b.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.55].CGColor;
+    b.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.05].CGColor;
     b.layer.shadowColor = [UIK(UIColor) blackColor].CGColor;
     b.layer.shadowOpacity = 0.35;
     b.layer.shadowRadius = 4;
@@ -1485,7 +1520,7 @@ static float neutral(int i) {
     CGFloat W = MIN(ww - 2 * MAX(8, MAX(safe.left, safe.right) * 0.7), 880);
     CGFloat H = MIN(wh - 2 * MAX(8, safe.top), 620);
 
-    self.button = [self orbButton:CGRectMake(ww - 66, 6, 56, 56)];
+    self.button = [self orbButton:CGRectMake(ww - 60, 9, 50, 50)];
     float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
     float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
     if (bx > 0 && by > 0 && bx < ww && by < wh) self.button.center = CGPointMake(bx, by);
@@ -1603,10 +1638,15 @@ static float neutral(int i) {
     static const struct { const char *name, *sub; uint32_t a, b; } pre[] = {
         {"Tự nhiên", "dịu mắt", 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", "tông Hollywood", 0x1f6f8b, 0xb5653a},
         {"Sống động", "màu tươi", 0xd9468f, 0x6a3fd0}, {"Mưa lạnh", "âm u", 0x4a6a8a, 0x1c2a3e},
-        {"PC Real", "HDR, bóng", 0x8a7a5a, 0x3a3428}, {"QuantV", "cân bằng", 0x2f8f83, 0x1a3f5c},
+        {"PC Real", "HDR, bóng", 0x8a7a5a, 0x3a3428}, {"Photoreal iOS", "chân thực tự nhiên", 0x2f8f83, 0x1a3f5c},
         {"PC Crisp", "nét nhất", 0x2563eb, 0x0f2460}, {"Giờ vàng", "nắng chiều", 0xf59e0b, 0xb0392b},
         {"Showroom", "sơn xe bóng", 0x52525b, 0x0b0b12}, {"Mộng mơ", "sáng mềm", 0xc084fc, 0xf0a6b8},
         {"Cyberpunk", "đêm neon", 0xe11d74, 0x0891b2},
+        {"Đêm tự nhiên", "đèn rõ, tối sâu", 0x1e3a5f, 0x080d18},
+        {"Mưa chân thực", "đường ướt, tông lạnh", 0x647f98, 0x243746},
+        {"Trời âm u", "ánh sáng dịu", 0x94a3b8, 0x475569},
+        {"Documentary", "màu máy ảnh thật", 0x64745f, 0x343b32},
+        {"Vivid tự nhiên", "tươi nhưng không gắt", 0x65a30d, 0x1e5260},
     };
     int pc = cw >= 500 ? 4 : 2, np = (int)(sizeof(pre) / sizeof(pre[0]));
     CGFloat pw = (cw - (pc - 1) * 8) / pc, y = 24;
@@ -1619,6 +1659,46 @@ static float neutral(int i) {
         [self.presetTiles addObject:b];
     }
     y += ((np + pc - 1) / pc) * 68 + 8;
+    [home addSubview:[self section:@"LẤY NÉT / XOÁ PHÔNG" y:y width:cw]];
+    y += 26;
+    UIButton *dofToggle = [self buttonTitle:@"Xoá phông: BẬT / TẮT" frame:CGRectMake(0, y, cw / 2 - 4, 46) action:@selector(toggleDOF:)];
+    UIButton *dofApply = [self buttonTitle:@"Áp dụng ngay" frame:CGRectMake(cw / 2 + 4, y, cw / 2 - 4, 46) action:@selector(applyDOFNow:)];
+    [home addSubview:dofToggle];
+    [home addSubview:dofApply];
+    y += 54;
+    UILabel *dofNote = [self label:@"Làm mờ hậu cảnh theo depth của game; cần depth hợp lệ để hoạt động." frame:CGRectMake(4, y, cw - 8, 32)];
+    dofNote.numberOfLines = 2;
+    [home addSubview:dofNote];
+    y += 36;
+
+    // Hiệu ứng nhanh: tên ở dòng trên, mô tả chức năng ở dòng dưới.
+    [home addSubview:[self section:@"HIỆU ỨNG NÂNG CAO  ·  CHẠM ĐỂ BẬT / TẮT" y:y width:cw]];
+    y += 28;
+    static const struct { const char *name, *sub; uint32_t a, b; } fx[] = {
+        {"Volumetric Light Rays", "Tia nắng xuyên cảnh", 0x9a7136, 0x49351e},
+        {"SSAO + GI", "Bóng tiếp xúc, ánh sáng hắt", 0x526b70, 0x26383d},
+        {"Anamorphic Flare", "Lóa ngang kiểu điện ảnh", 0x4b6b9a, 0x202b49},
+        {"Cinematic Bokeh", "Xoá phông, đốm sáng mềm", 0x916b91, 0x49324f},
+        {"Auto Exposure", "Tự cân bằng sáng", 0x8b8050, 0x484126},
+        {"Film Grain", "Hạt phim tinh tế", 0x77716a, 0x393632},
+        {"Highlight Halation", "Quầng sáng mềm", 0xa45e48, 0x512e28},
+        {"Chromatic Aberration", "Viền màu ở rìa ảnh", 0x72558e, 0x382b4b},
+    };
+    int fc = cw >= 500 ? 4 : 2;
+    CGFloat fw = (cw - (fc - 1) * 8) / fc;
+    for (int i = 0; i < 8; i++) {
+        UIButton *b = [self tile:@(fx[i].name) sub:@(fx[i].sub)
+                           frame:CGRectMake((i % fc) * (fw + 8), y + (i / fc) * 62, fw, 56)
+                            from:fx[i].a to:fx[i].b action:@selector(quickEffect:)];
+        b.tag = i + 1;
+        [home addSubview:b];
+    }
+    y += ((8 + fc - 1) / fc) * 62 + 8;
+    UILabel *fxNote = [self label:@"Tia nắng là hiệu ứng screen-space; các hiệu ứng dựa trên chiều sâu cần depth hợp lệ từ game." frame:CGRectMake(4, y, cw - 8, 34)];
+    fxNote.numberOfLines = 2;
+    [home addSubview:fxNote];
+    y += 38;
+
     [home addSubview:[self section:@"MÀU PHIM  (chỉnh độ đậm ở tab Màu sắc)" y:y width:cw]];
     y += 24;
     static const struct { const char *name; uint32_t a, b; } lk[] = {
@@ -1737,6 +1817,49 @@ static float neutral(int i) {
     [self refresh];
     [self save];
 }
+- (void)toggleDOF:(UIButton *)b {
+    BOOL wasOn = gCfg.dof > 0.01f || gCfg.autofocus > 0.01f;
+    if (wasOn) { gCfg.dof = 0.0f; gCfg.autofocus = 0.0f; }
+    else { gCfg.dof = 0.62f; gCfg.dofStart = 28.0f; gCfg.autofocus = 0.28f; }
+    b.layer.borderWidth = wasOn ? 0 : 2;
+    b.layer.borderColor = [UIK(UIColor) whiteColor].CGColor;
+    self.status.text = !gHasDepth ? @"Đã lưu xoá phông; hiệu ứng chỉ hiện khi game cung cấp depth." : (wasOn ? @"Đã tắt xoá phông." : @"Đã bật xoá phông theo chiều sâu.");
+    [self refresh]; [self save];
+}
+- (void)applyDOFNow:(UIButton *)b {
+    gCfg.dof = 0.78f;
+    gCfg.dofStart = 24.0f;
+    gCfg.autofocus = 0.42f;
+    gCfg.bloom = MIN(gCfg.bloom, 0.055f);
+    gCfg.halation = MIN(gCfg.halation, 0.06f);
+    self.status.text = !gHasDepth ? @"Đã áp dụng; chờ depth hợp lệ để thấy xoá phông." : @"Đã áp dụng xoá phông điện ảnh ngay.";
+    [self refresh]; [self save];
+}
+- (void)quickEffect:(UIButton *)b {
+    BOOL turningOff = NO;
+    switch ((int)b.tag) {
+        case 1: turningOff = gCfg.rays > 0.01f; gCfg.rays = turningOff ? 0.0f : 0.85f; break;
+        case 2: turningOff = gCfg.ao > 0.01f || gCfg.gi > 0.01f; gCfg.ao = turningOff ? 0.0f : 0.62f; gCfg.gi = turningOff ? 0.0f : 0.22f; break;
+        case 3: turningOff = gCfg.flare > 0.01f || gCfg.streak > 0.01f; gCfg.flare = turningOff ? 0.0f : 0.55f; gCfg.streak = turningOff ? 0.0f : 0.48f; break;
+        case 4: turningOff = gCfg.dof > 0.01f || gCfg.autofocus > 0.01f; gCfg.dof = turningOff ? 0.0f : 0.58f; gCfg.dofStart = 28.0f; gCfg.autofocus = turningOff ? 0.0f : 0.30f; break;
+        case 5: turningOff = gCfg.adapt > 0.01f; gCfg.adapt = turningOff ? 0.0f : 0.42f; gCfg.autoExp = 1.0f; break;
+        case 6: turningOff = gCfg.grain > 0.0001f; gCfg.grain = turningOff ? 0.0f : 0.008f; break;
+        case 7: turningOff = gCfg.halation > 0.01f; gCfg.halation = turningOff ? 0.0f : 0.18f; break;
+        case 8: turningOff = gCfg.aberration > 0.0001f; gCfg.aberration = turningOff ? 0.0f : 0.0025f; break;
+        default: return;
+    }
+    b.layer.borderWidth = turningOff ? 0.0f : 2.0f;
+    b.layer.borderColor = [UIK(UIColor) whiteColor].CGColor;
+    NSArray *names = @[@"", @"Volumetric Light Rays", @"SSAO + GI", @"Anamorphic Flare", @"Cinematic Bokeh", @"Auto Exposure", @"Film Grain", @"Highlight Halation", @"Chromatic Aberration"];
+    NSString *name = names[(NSUInteger)b.tag];
+    if ((b.tag == 1 || b.tag == 2 || b.tag == 4) && !gHasDepth)
+        self.status.text = [NSString stringWithFormat:@"%@ đã %@; cần depth hợp lệ để hiển thị đầy đủ.", name, turningOff ? @"tắt" : @"bật"];
+    else
+        self.status.text = [NSString stringWithFormat:@"%@ đã %@.", name, turningOff ? @"tắt" : @"bật"];
+    [self refresh];
+    [self save];
+}
+
 - (void)reset {
     gCfg = gDefault;
     gFov = 55.0f;
