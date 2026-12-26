@@ -3751,7 +3751,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     }
     UIWindow *win = nil;
     for (UIScene *s in ((UIApplication *)[UIK(UIApplication) sharedApplication]).connectedScenes) {
-        if (![s isKindOfClass:UIK(UIWindowScene)]) continue;
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
     }
     if (!win) win = ((UIApplication *)[UIK(UIApplication) sharedApplication]).windows.firstObject;
