@@ -3309,7 +3309,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     UIViewController *top = self.button.window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top) return;
-    id av = [[UIK(UIActivityViewController) alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    UIViewController *av = [[UIK(UIActivityViewController) alloc] initWithActivityItems:@[url] applicationActivities:nil];
     if (av.popoverPresentationController) av.popoverPresentationController.sourceView = self.button;
     [top presentViewController:av animated:YES completion:nil];
 }
