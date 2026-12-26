@@ -187,7 +187,7 @@ float mapFade(float2 uv, constant Params &p) {
     return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
 }
 
-// góc mini map dùng lại hình gốc (hình gốc không có khung). Mép chuyển rất rộng, bo tròn, nên không thành ô mới
+// góc mini map: hình gốc + chỉnh màu (xem bước cuối). Mép chuyển rất rộng, bo tròn, nên không thành ô mới
 float mapCore(float2 uv, constant Params &p) {
     float2 out2 = max(float2(uv.x - 0.24f, 0.74f - uv.y), float2(0.0f));
     return 1.0f - smoothstep(0.0f, 0.09f, length(out2));
@@ -997,7 +997,7 @@ float hudCalm(float2 uv) {
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         bool topFace = nC.z >= max(nC.x, nC.y);
                         float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
-                        float wind = saturate(car.box[ci].bmax.w);
+                        float wind = 0.0f;   // không giả gió theo tốc độ: giọt giữ nguyên khi xe chạy, không bị mờ mất
                         float scale = mix(11.0f, 24.0f, saturate(p.dropAmount));
                         float2 cell = carUV * scale;
                         float2 id0 = floor(cell);
@@ -1007,6 +1007,9 @@ float hudCalm(float2 uv) {
                         float2 d0 = f0 - (0.18f + jitter0 * 0.64f);
                         float d0Dist = length(float2(d0.x, d0.y / (1.0f + 0.16f * wind)));
                         float radius0 = mix(0.11f, 0.25f, seed0) * p.dropSize * (1.0f - 0.14f * wind);
+                        // chống nhấp nháy: giọt nhỏ hơn ~1 pixel thì nới cho đủ 1 pixel (không ẩn đi)
+                        float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;          // 1 pixel dài bao nhiêu mét
+                        radius0 = max(radius0, min(1.1f * pxM * scale, 0.28f));
                         float smallDrop = (1.0f - smoothstep(radius0 * 0.62f, radius0, d0Dist)) * step(0.16f, seed0) * (1.0f - 0.24f * wind);
 
                         // Lớp hạt mưa nhỏ dày (micro-beads), giữ vẻ lấp lánh cả khi xe chạy.
@@ -1018,14 +1021,8 @@ float hudCalm(float2 uv) {
                         float2 jitterM = float2(hash21(idM + float2(19.3f, 5.7f)), hash21(idM + float2(43.1f, 29.2f)));
                         float2 dM = fM - (0.16f + jitterM * 0.68f);
                         float dMDist = length(float2(dM.x, dM.y / (1.0f + 0.18f * wind)));
-                        float radiusM = mix(0.10f, 0.21f, seedM) * 0.85f;
+                        float radiusM = max(mix(0.10f, 0.21f, seedM) * 0.85f, min(1.1f * pxM * scaleM, 0.24f));
                         float microDrop = (1.0f - smoothstep(radiusM * 0.58f, radiusM, dMDist)) * step(0.16f, seedM) * (1.0f - 0.32f * wind);
-
-                        // chống nhấp nháy: giọt nhỏ hơn cỡ 1 pixel thì ẩn dần, đốm loé chỉ hiện khi giọt đủ to
-                        float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;          // 1 pixel dài bao nhiêu mét
-                        float see0 = radius0 / (scale * pxM), seeM = radiusM / (scaleM * pxM);
-                        smallDrop *= smoothstep(0.8f, 2.0f, see0);
-                        microDrop *= smoothstep(0.8f, 2.0f, seeM) * (1.0f - 0.6f * wind);   // xe chạy: bớt hạt li ti
 
                         float nWet = vnoise(carUV * 6.5f + float2(car.rain.y * 0.001f, 4.7f));
                         float patch = smoothstep(0.54f, 0.80f, nWet) * wetBody * 0.12f;
@@ -1040,13 +1037,11 @@ float hudCalm(float2 uv) {
                         float bend = (vnoise(float2(flowCell.x * 0.7f, flowUV.y * 0.35f + car.rain.y * 0.002f)) - 0.5f) * (0.11f * (1.0f - 0.5f * wind));
                         float dx = ff.x - xPath - bend;
                         float dy = ff.y - yHead;
-                        float headR = mix(0.10f, 0.19f, hash21(flowCell + 91.2f)) * p.dropSize * (1.0f - 0.25f * wind);
+                        float headR = max(mix(0.10f, 0.19f, hash21(flowCell + 91.2f)) * p.dropSize, min(1.1f * pxM * mix(5.5f, 9.0f, saturate(p.dropAmount)), 0.22f));
                         float headDist = length(float2(dx, dy / (1.0f + 0.45f * wind)));
                         float activeFlow = max(rainFlow, saturate(wetBody * 0.65f));
                         float flowSeed = step(0.34f, seed1);
                         float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
-                        float see1 = headR / (mix(5.5f, 9.0f, saturate(p.dropAmount)) * pxM);
-                        head *= smoothstep(0.8f, 2.0f, see1);
                         float behind = fract(ff.y - yHead + 1.0f);   // vệt nước nằm phía trên giọt
                         if (!topFace) flowSeed *= 1.0f - wind;       // xe chạy thì mặt bên không còn giọt trượt dọc
                         float trailWidth = headR * (0.28f + 0.52f * (1.0f - behind)) * (1.0f - 0.18f * wind);
@@ -1065,9 +1060,8 @@ float hudCalm(float2 uv) {
                         float glint0 = pow(saturate(1.0f - length(d0 + float2(radius0 * 0.22f, -radius0 * 0.26f)) / max(radius0 * 0.50f, 1e-4f)), 3.6f) * smallDrop;
                         float glintM = pow(saturate(1.0f - length(dM + float2(radiusM * 0.20f, -radiusM * 0.24f)) / max(radiusM * 0.56f, 1e-4f)), 3.0f) * microDrop;
                         float glint1 = pow(saturate(1.0f - length(float2(dx + headR * 0.20f, dy - headR * 0.24f)) / max(headR * 0.55f, 1e-4f)), 3.4f) * head;
-                        glint0 *= smoothstep(1.5f, 3.5f, see0);
-                        glintM *= smoothstep(1.5f, 3.5f, seeM) * (1.0f - wind);
-                        glint1 *= smoothstep(1.5f, 3.5f, see1) * (1.0f - 0.5f * wind);
+                        float solid = mix(0.35f, 1.0f, smoothstep(6.0f, 16.0f, 1.0f / (scaleM * pxM)));   // xa: đốm loé dịu lại
+                        glint0 *= solid; glintM *= solid;
                         float lampBoost = 1.0f + 1.85f * nightWet * smoothstep(0.08f, 0.42f, luma(mip4));
                         float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
                         c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
@@ -1408,7 +1402,34 @@ float hudCalm(float2 uv) {
         {   // bước cuối: trả lại hình gốc cho mini map và thanh máu / giáp
             float2 screen = (float2(gid) + 0.5f) * px;
             float hud = mapCore(screen, p);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
-            if (hud > 0.0f) c = mix(c, src.read(gid).rgb, hud);
+            if (hud > 0.0f) {   // góc này chỉ chỉnh màu / ánh sáng theo từng điểm: không làm nét hay tương phản cục bộ nên không lộ khung
+                float3 h = src.read(gid).rgb * (p.exposure * p.autoExp);
+                if (p.filmic > 0.0f) {
+                    float3 lin = saturate(h) * saturate(h) * 0.6f;
+                    float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
+                    h = mix(h, float3(sqrt(saturate(aces.x / 0.673f)), sqrt(saturate(aces.y / 0.673f)), sqrt(saturate(aces.z / 0.673f))), p.filmic);
+                }
+                if (p.agx > 0.0f) {
+                    float3 al = pow(max(h, float3(1e-4f)), float3(2.2f));
+                    float3 x = saturate((log2(al) + 12.47f) / 16.5f);
+                    float3 x2 = x * x;
+                    float3 x4 = x2 * x2;
+                    float3 ag = 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
+                    h = mix(h, saturate(ag), p.agx);
+                }
+                float3 lvH = saturate((h - float3(0.0314f, 0.0353f, 0.0392f)) / float3(0.9254f, 0.9000f, 0.8745f));
+                h = mix(saturate(h), lvH, p.levels);
+                h = saturate((h - 0.5f) * p.contrast + 0.5f);
+                h = pow(max(h, float3(0.0f)), float3(1.0f / p.gammaC));
+                float lh = luma(h);
+                h += float3(p.shadows * 0.25f * (1.0f - lh) * (1.0f - lh) + p.highlights * 0.25f * lh * lh) * (h * (1.0f - h) + 0.15f);
+                h += (float3(-0.05f, 0.015f, 0.05f) * (1.0f - smoothstep(0.1f, 0.55f, lh)) + float3(0.05f, 0.012f, -0.045f) * smoothstep(0.45f, 0.95f, lh)) * p.tealOrange;
+                h *= float3(1.0f + 0.10f * p.temperature, 1.0f, 1.0f - 0.10f * p.temperature);
+                float chromaH = max(h.r, max(h.g, h.b)) - min(h.r, min(h.g, h.b));
+                h = mix(float3(luma(h)), h, p.saturation * (1.0f + p.vibrance * (1.0f - chromaH)));
+                h *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
+                c = mix(c, saturate(h), hud);
+            }
         }
         if (p.split > 0.0f) {   // so sánh: bên trái vạch là hình gốc
             if (uv.x < p.split) c = base.rgb;
@@ -1606,7 +1627,7 @@ static void carScript(void) {
                 }
                 ENBBox *b = &out.box[n];
                 // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
-                static struct { uint64_t veh; V3 pos; CFTimeInterval at; float speed, wind; } prev[256];
+                static struct { uint64_t veh; V3 pos, sm; CFTimeInterval at; float speed, wind; } prev[256];
                 unsigned pi = (unsigned)((veh >> 8) % 256);   // byte thấp của handle hay trùng nhau, phải lấy chỉ số xe
                 V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
                 BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
@@ -1614,9 +1635,12 @@ static void carScript(void) {
                     float mx_ = pos.x - prev[pi].pos.x, my_ = pos.y - prev[pi].pos.y, mz_ = pos.z - prev[pi].pos.z;
                     if (mx_ * mx_ + my_ * my_ + mz_ * mz_ < 25.0f) {
                         mv.x = mx_; mv.y = my_; mv.z = mz_;
-                        pos.x -= gCfg.carSync * mx_; pos.y -= gCfg.carSync * my_; pos.z -= gCfg.carSync * mz_;
                     }
                 }
+                // bù lệch nhịp bằng quãng đường đã làm mượt: nhịp khung không đều thì giọt mưa không giật theo
+                if (!seen) prev[pi].sm = mv;
+                else { prev[pi].sm.x += (mv.x - prev[pi].sm.x) * 0.2f; prev[pi].sm.y += (mv.y - prev[pi].sm.y) * 0.2f; prev[pi].sm.z += (mv.z - prev[pi].sm.z) * 0.2f; }
+                pos.x -= gCfg.carSync * prev[pi].sm.x; pos.y -= gCfg.carSync * prev[pi].sm.y; pos.z -= gCfg.carSync * prev[pi].sm.z;
                 if (!seen) { prev[pi].speed = 0; prev[pi].wind = 0; }
                 else if (dt > 0.001f) prev[pi].speed += (sqrtf(mv.x * mv.x + mv.y * mv.y + mv.z * mv.z) / dt - prev[pi].speed) * fminf(dt * 4.0f, 1.0f);
                 float target = prev[pi].speed > 3.0f ? 1.0f : prev[pi].speed < 1.0f ? 0.0f : (prev[pi].wind > 0.5f ? 1.0f : 0.0f);
@@ -1891,6 +1915,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"dropamount"]) gCfg.dropAmount = clampf(v, 0.1f, 1.0f);
         else if ([k isEqualToString:@"dropsize"]) gCfg.dropSize = clampf(v, 0.2f, 1.5f);
         else if ([k isEqualToString:@"dropspeed"]) gCfg.dropSpeed = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
         if ([k isEqualToString:@"enable"]) gCfg.enable = v > 0.5f;
         else if ([k isEqualToString:@"sharpen"]) gCfg.sharpen = clampf(v, 0, 3);
@@ -2597,6 +2622,7 @@ static const MenuItem kItems[] = {
     ITEM("dropamount", "Mật độ giọt mưa", dropAmount, 0.1f, 1.0f, 2),
     ITEM("dropsize", "Kích thước giọt", dropSize, 0.2f, 1.5f, 2),
     ITEM("dropspeed", "Tốc độ chảy giọt", dropSpeed, 0.0f, 2.0f, 2),
+    ITEM("carsync", "Giọt mưa bám theo xe", carSync, 0.0f, 2.0f, 2),
     ITEM("carlag", "Bù trễ camera xoay", carLag, 0.0f, 4.0f, 2),
     ITEM("dlssfirefly", "DLSS 5: khử loé li ti", dlssFirefly, 0, 1, 0),
     ITEM("dlssmaterial", "DLSS 5: vật liệu", dlssMaterial, 0, 1, 2),
