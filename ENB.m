@@ -139,12 +139,16 @@ static NSString *shaderSource(void) {
 
     float luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
     float patrolLine(float2 p, float2 a, float2 b, float w) { float2 v=b-a; float t=clamp(dot(p-a,v)/max(dot(v,v),1e-6f),0.0f,1.0f); return 1.0f-smoothstep(w,w+0.0015f,length(p-(a+t*v))); }
+    float depthHudMask(float2 uv, constant Params &p);
     float rawRead(depth2d<float, access::read> d, float2 uv, constant Params &p) {
         float2 vp = float2(p.vpW, p.vpH);
         return d.read(uint2(clamp(uv * vp, float2(0.0f), vp - 1.0f)));
     }
-    // Read the actual depth; do not synthesize depth inside a HUD rectangle.
+    // Replace invalid HUD depth with the sky sentinel for every direct and neighbor read.
+    // This prevents depth-based filters from sampling the game's cleared minimap rectangle.
     float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
+        if (depthHudMask(uv, p) > 0.001f)
+            return (p.reversedZ != 0u) ? 0.0f : 1.0f;
         return rawRead(d, uv, p);
     }
     bool isSky(float z, constant Params &p) {
@@ -162,19 +166,35 @@ static NSString *shaderSource(void) {
 
     float mapFade(float2 uv, constant Params &p);
 
+    // Vùng depth bị game xoá quanh HUD mini map lớn hơn phần bản đồ nhìn thấy.
+    // Mặt nạ này CHỈ dùng cho hiệu ứng cần depth; không chặn màu/nét 2D.
+    float depthHudMask(float2 uv, constant Params &p) {
+        float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
+        float2 lo = float2(0.0f, 900.0f);
+        float2 hi = float2(620.0f, 1290.0f);
+        float2 outside = max(max(lo - at, at - hi), float2(0.0f));
+        return 1.0f - smoothstep(0.0f, 32.0f, length(outside));
+    }
+    bool depthSampleValid(float2 uv, constant Params &p) {
+        return all(uv >= float2(0.0f)) && all(uv <= float2(1.0f)) && depthHudMask(uv, p) <= 0.001f;
+    }
+
     // SSAO: điểm xung quanh nhô lên trên mặt đang xét thì che bớt ánh sáng
     float4 occlusion(depth2d<float, access::read> dep, texture2d<float, access::sample> src, float2 uv, float spin, float aspect, constant Params &p) {
-        if (mapFade(uv, p) > 0.001f) return float4(0.0f);
+        if (depthHudMask(uv, p) > 0.001f) return float4(0.0f);
         float z = rawDepth(dep, uv, p);
         if (isSky(z, p)) return float4(0.0f);
         float3 P = posAt(dep, uv, aspect, p);
         float L = -P.z;
         if (L > 60.0f) return float4(0.0f);
         float2 e = 1.5f / float2(p.vpW, p.vpH);
-        float3 r = posAt(dep, uv + float2(e.x, 0.0f), aspect, p) - P;
-        float3 l = P - posAt(dep, uv - float2(e.x, 0.0f), aspect, p);
-        float3 d = posAt(dep, uv + float2(0.0f, e.y), aspect, p) - P;
-        float3 u = P - posAt(dep, uv - float2(0.0f, e.y), aspect, p);
+        float2 ur = uv + float2(e.x, 0.0f), ul = uv - float2(e.x, 0.0f);
+        float2 ud = uv + float2(0.0f, e.y), uu = uv - float2(0.0f, e.y);
+        if (!depthSampleValid(ur, p) || !depthSampleValid(ul, p) || !depthSampleValid(ud, p) || !depthSampleValid(uu, p)) return float4(0.0f);
+        float3 r = posAt(dep, ur, aspect, p) - P;
+        float3 l = P - posAt(dep, ul, aspect, p);
+        float3 d = posAt(dep, ud, aspect, p) - P;
+        float3 u = P - posAt(dep, uu, aspect, p);
         float3 dx = (abs(r.z) < abs(l.z)) ? r : l;
         float3 dy = (abs(d.z) < abs(u.z)) ? d : u;
         float3 N = cross(dy, dx);
@@ -189,7 +209,7 @@ static NSString *shaderSource(void) {
             float t = (float(i) + 0.5f) / 6.0f;
             float ang = spin + float(i) * 2.39996f;
             float2 at = uv + float2(cos(ang) / aspect, sin(ang)) * (rad * t);
-            if (mapFade(at, p) > 0.001f) continue;
+            if (!depthSampleValid(at, p)) continue;
             float3 v = posAt(dep, at, aspect, p) - P;
             float len = length(v);
             float w = max(dot(N, v) / (len + 1e-4f) - 0.12f, 0.0f) * (1.0f - smoothstep(p.aoRadius, p.aoRadius * 2.0f, len));
@@ -287,12 +307,12 @@ float hudCalm(float2 uv) { return 0.0f; }
         float4 o = float4(0.0f);
         if (p.hasDepth != 0u && (p.ao > 0.0f || p.gi > 0.0f || p.dlssGI > 0.001f)) o = occlusion(dep, src, uv, n * 6.2831853f, p.vpW / p.vpH, p);
         float acc = 0.0f;
-        if (p.hasDepth != 0u && mapFade(uv, p) <= 0.001f && p.rays > 0.0f && p.sunK > 0.01f) {
+        if (p.hasDepth != 0u && depthSampleValid(uv, p) && p.rays > 0.0f && p.sunK > 0.01f) {
             float2 toSun = float2(p.sunX, p.sunY) - uv;
             float w = 1.0f;
             for (int i = 0; i < 14; ++i) {
                 float2 s = uv + toSun * ((float(i) + bayer + 0.03f) / 14.0f);
-                if (mapFade(s, p) <= 0.001f && isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(3.0f)).rgb) - 0.7f) * 3.0f);
+                if (depthSampleValid(s, p) && isSky(rawDepth(dep, s, p), p)) acc += w * saturate((luma(src.sample(smp, s, level(3.0f)).rgb) - 0.7f) * 3.0f);
                 w *= 0.888f;
             }
         }
@@ -381,7 +401,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         float3 c = float3(base.r, base.g, base.b);
         float2 q = (uv - float2(0.5f)) * 2.0f;
         float bias = log2(size.y / 1290.0f);                 // bù mip theo độ phân giải
-        float hudDepthMask = mapFade(uv, p);
+        float hudDepthMask = depthHudMask(uv, p);
         bool depthOK = p.hasDepth != 0u && hudDepthMask < 0.001f;
         float z0 = depthOK ? rawDepth(dep, uv, p) : (p.reversedZ != 0u ? 0.0f : 1.0f);
         bool sky0 = depthOK && isSky(z0, p);
@@ -836,6 +856,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                 for (int i = 0; i < 8; ++i) {
                     float2 at = uv + stepUV * (float(i) + 0.5f + jit) + side * (cone * float(i));
                     if (at.x < 0.0f || at.x > 1.0f || at.y < 0.0f || at.y > 1.0f) break;
+                    if (!depthSampleValid(at, p)) continue;
                     float diff = L - linDepth(rawDepth(dep, at, p), p);   // dương: có vật che phía trước
                     if (diff > 0.03f + L * 0.004f && diff < 0.6f) shade = max(shade, (1.0f - float(i) / 8.0f) * (1.0f - 0.65f * smoothstep(0.06f, 0.6f, diff)));   // che càng cao càng mờ
                 }
@@ -1061,7 +1082,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                 acc /= 16.0f;
                 c += mix(float3(1.0f, 0.90f, 0.72f), float3(1.0f, 0.76f, 0.46f), saturate(1.0f - dist * 1.8f)) * (acc * 0.09f * p.rays * p.sunK * (1.0f - smoothstep(0.3f, 1.2f, dist))) * (1.0f - saturate(c));
             }
-            if (p.flare > 0.0f && isSky(rawDepth(dep, sun, p), p)) {
+            if (p.flare > 0.0f && depthSampleValid(sun, p) && isSky(rawDepth(dep, sun, p), p)) {
                 float3 f = float3(0.0f);
                 for (int i = 0; i < 4; ++i) {
                     float k = 0.35f + 0.42f * float(i);
@@ -1692,11 +1713,11 @@ float hudCalm(float2 uv) { return 0.0f; }
         float2 uv = (float2(gid) + 0.5f) / float2(96.0f, 54.0f);
         float l = luma(src.sample(smp, uv, level(3.0f)).rgb);
         float sun = 0.0f;
-        if (p.hasDepth != 0u && mapFade(uv, p) <= 0.001f && isSky(rawDepth(dep, uv, p), p)) sun = max(l - 0.90f, 0.0f);
+        if (p.hasDepth != 0u && depthSampleValid(uv, p) && isSky(rawDepth(dep, uv, p), p)) sun = max(l - 0.90f, 0.0f);
         out[gid.y * 96u + gid.x] = l;
         out[96u * 54u + gid.y * 96u + gid.x] = sun;
         float roof = 0.0f;   // phía trên màn hình có vật ở gần (trần, mái, vách hầm)
-        if (p.hasDepth != 0u && mapFade(uv, p) <= 0.001f && uv.y < 0.35f) {
+        if (p.hasDepth != 0u && depthSampleValid(uv, p) && uv.y < 0.35f) {
             float zr = rawDepth(dep, uv, p);
             if (!isSky(zr, p) && linDepth(zr, p) < 15.0f) roof = 1.0f;
         }
@@ -2000,7 +2021,7 @@ static void applyPreset(int n) {
     }
     if (n == 31) { // LSPatrol Tuần Tra PC: kế thừa độ nét và ánh sáng DLSS 5 Real (PC)
         applyPreset(30);
-        gCfg.sirenBounce = 1.15f; gCfg.policeSpot = 1.10f;
+        gCfg.sirenBounce = 0.0f; gCfg.policeSpot = 0.85f;
         gCfg.carHeadlightPool = 1.25f; gCfg.dashGlow = 0.80f;
         gCfg.sodiumFix = 0.75f; gCfg.nightBright = 0.20f; gCfg.wetRoad = 0.12f;
         gCfg.dlssRayRecon = 0.95f; gCfg.envRefl = 0.68f; gCfg.shadows = 0.04f;
@@ -2009,12 +2030,12 @@ static void applyPreset(int n) {
     }
     if (n == 30) { // DLSS 5 Real (PC): preset photoreal screen-space nâng cao
         applyPreset(27);
-        gCfg.dlssColorBleed = 0.45f; gCfg.dlssPBR = 0.65f;
-        gCfg.dlssDepthLight = 0.45f; gCfg.dlssCinemaTone = 0.55f;
+        gCfg.dlssColorBleed = 0.18f; gCfg.dlssPBR = 0.52f;
+        gCfg.dlssDepthLight = 0.38f; gCfg.dlssCinemaTone = 0.55f;
         gCfg.envRefl = 0.42f; gCfg.gloss = 0.22f; gCfg.saturation = 1.04f;
         gCfg.dlssTemporalSharp = 0.85f; gCfg.dlssDirSharp = 0.80f; gCfg.dlssRayRecon = 0.90f;
         gCfg.dlssTemporal = 0.75f; gCfg.dlssOpticalFlow = 0.85f;
-        gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.dlssGI = 0.88f;
+        gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.dlssGI = 0.52f;
         gCfg.charDetail = 0.95f; gCfg.lumaDetail = 0.75f; gCfg.edgeCrisp = 0.50f;
         gCfg.antiRing = 0.92f; gCfg.texClarity = 0.45f; gCfg.cas = 1.15f;
         gCfg.sharpen = 1.40f; gCfg.agx = 0.55f; gCfg.ao = 0.65f;
