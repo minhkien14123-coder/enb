@@ -58,6 +58,7 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <string.h>
 #include <math.h>
 #include <stdarg.h>
@@ -288,7 +289,7 @@ float mapCore(float2 uv, constant Params &p) {
 
     // dữ liệu xe lấy từ ScriptHookV: 3 hàng đổi toạ độ camera -> toạ độ xe
     struct Box { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; };
-    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; float4 wx; float4 wy; Box box[16]; };
+    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; float4 wx; float4 wy; Box box[16]; float4 ped[8]; };
 
     // điểm W (toạ độ camera) có nằm trên thân xe không
     bool onCarBody(float3 W, constant Car &car) {
@@ -959,32 +960,37 @@ float mapCore(float2 uv, constant Params &p) {
         }
 
         // Mưa bám thân xe: tọa độ local lấy từ bounding box ScriptHookV, không phụ thuộc depth-normal/camera.
-        if (p.carRain > 0.001f && car.up.w > 0.02f && p.hasDepth != 0u && !sky0 && shv) {
+        if (p.carRain > 0.001f && car.up.w > 0.02f && p.hasDepth != 0u && !sky0 && shv && -P0.z < 58.0f) {
             float keepCarRain = 1.0f - mapFade(uv, p);
+            float3 pedUp = normalize(car.up.xyz + float3(0.0f, 1e-4f, 0.0f));
+            int pedN = min(int(car.info.z), 8);
+            for (int k = 0; k < pedN; ++k) {   // bỏ pixel thuộc người đứng / đi cạnh xe
+                float3 dp = P0 - car.ped[k].xyz;
+                float h = dot(dp, pedUp);
+                if (h > -1.15f && h < 1.05f) keepCarRain *= smoothstep(0.40f, 0.55f, length(dp - pedUp * h));
+            }
             if (keepCarRain > 0.001f) {
                 float4 carP = float4(P0, 1.0f);
                 float rainFlow = saturate(car.rain.z);
                 float wetBody = saturate(car.up.w * p.carRain) * keepCarRain;
                 int carN = min(int(car.info.x), 16);
+                float2 ex = float2(px.x, 0.0f), ey = float2(0.0f, px.y);   // pháp tuyến bề mặt: để giọt phủ đúng capo, nóc, kính
+                float3 xr = posCar(dep, uv + ex, aspect, p, car) - P0, xl = P0 - posCar(dep, uv - ex, aspect, p, car);
+                float3 yd = posCar(dep, uv + ey, aspect, p, car) - P0, yu = P0 - posCar(dep, uv - ey, aspect, p, car);
+                float3 nS = cross(abs(yd.z) < abs(yu.z) ? yd : yu, abs(xr.z) < abs(xl.z) ? xr : xl);
+                nS = nS / max(length(nS), 1e-9f);
                 for (int ci = 0; ci < carN; ++ci) {
                     float3 q3 = float3(dot(car.box[ci].r0, carP), dot(car.box[ci].r1, carP), dot(car.box[ci].r2, carP));
                     float3 lo = q3 - car.box[ci].bmin.xyz;
                     float3 hi = car.box[ci].bmax.xyz - q3;
-                    if (lo.x > -0.15f && lo.y > -0.15f && lo.z > -0.05f &&
-                        hi.x > -0.15f && hi.y > -0.15f && hi.z > -0.15f) {
-                        float3 span = max(car.box[ci].bmax.xyz - car.box[ci].bmin.xyz, float3(0.15f));
-                        float3 local = (q3 - car.box[ci].bmin.xyz) / span;
-                        // Tri-planar: nóc/capo, hông/cửa kính và đầu/đuôi xe.
-                        float3 faceW = smoothstep(float3(0.28f), float3(0.88f), abs((q3 - (car.box[ci].bmin.xyz + car.box[ci].bmax.xyz) * 0.5f) / span));
-                        faceW = pow(faceW, float3(3.0f));
-                        faceW /= max(faceW.x + faceW.y + faceW.z, 1e-4f);
-                        float2 uvTop = q3.xy;
-                        float2 uvSide = float2(q3.y, q3.z);
-                        float2 uvFront = float2(q3.x, q3.z);
-                        float2 carUV = uvTop * faceW.z + uvSide * faceW.x + uvFront * faceW.y;
+                    if (lo.x > -0.22f && lo.y > -0.22f && lo.z > 0.08f &&
+                        hi.x > -0.22f && hi.y > -0.22f && hi.z > -0.22f) {
+                        float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
+                        bool topFace = nC.z >= max(nC.x, nC.y);
+                        float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
                         float wind = saturate(car.box[ci].bmax.w);
                         float scale = mix(11.0f, 24.0f, saturate(p.dropAmount));
-                        float2 cell = carUV * scale + float2(0.0f, wind * car.rain.w * 0.22f);
+                        float2 cell = carUV * scale;
                         float2 id0 = floor(cell);
                         float2 f0 = fract(cell);
                         float seed0 = hash21(id0 + float2(car.rain.y * 0.013f, 19.7f));
@@ -996,7 +1002,7 @@ float mapCore(float2 uv, constant Params &p) {
 
                         // Lớp hạt mưa nhỏ dày (micro-beads), giữ vẻ lấp lánh cả khi xe chạy.
                         float scaleM = mix(22.0f, 34.0f, saturate(p.dropAmount));
-                        float2 cellM = carUV * scaleM + float2(0.0f, wind * car.rain.w * 0.35f);
+                        float2 cellM = carUV * scaleM;
                         float2 idM = floor(cellM);
                         float2 fM = fract(cellM);
                         float seedM = hash21(idM + float2(113.4f, 67.8f));
@@ -1015,8 +1021,7 @@ float mapCore(float2 uv, constant Params &p) {
                         float2 ff = fract(flowUV);
                         float seed1 = hash21(flowCell + 53.3f);
                         float xPath = 0.18f + 0.64f * hash21(flowCell + 11.9f);
-                        float effSpeed = (1.0f - wind) * car.rain.x * p.dropSpeed * 0.42f - wind * car.rain.w * p.dropSpeed * 0.68f;
-                        float yHead = fract(seed1 + effSpeed);
+                        float yHead = fract(seed1 - car.rain.x * p.dropSpeed * 0.42f);   // luôn chảy xuống (mặt trên: về phía đuôi xe)
                         float bend = (vnoise(float2(flowCell.x * 0.7f, flowUV.y * 0.35f + car.rain.y * 0.002f)) - 0.5f) * (0.11f * (1.0f - 0.5f * wind));
                         float dx = ff.x - xPath - bend;
                         float dy = ff.y - yHead;
@@ -1025,17 +1030,17 @@ float mapCore(float2 uv, constant Params &p) {
                         float activeFlow = max(rainFlow, saturate(wetBody * 0.65f));
                         float flowSeed = step(0.34f, seed1);
                         float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
-                        float behindDown = fract(yHead - ff.y + 1.0f);
-                        float behindUp = fract(ff.y - yHead + 1.0f);
-                        float behind = mix(behindDown, behindUp, wind);
+                        float behind = fract(ff.y - yHead + 1.0f);   // vệt nước nằm phía trên giọt
+                        if (!topFace) flowSeed *= 1.0f - wind;       // xe chạy thì mặt bên không còn giọt trượt dọc
                         float trailWidth = headR * (0.28f + 0.52f * (1.0f - behind)) * (1.0f - 0.18f * wind);
                         float trail = (1.0f - smoothstep(trailWidth * 0.6f, trailWidth + 0.018f, abs(dx))) *
-                                      (1.0f - smoothstep(0.03f, 0.72f + 0.20f * wind, behind)) * flowSeed * activeFlow;
+                                      (1.0f - smoothstep(0.03f, 0.72f, behind)) * flowSeed * activeFlow;
                         trail *= wetBody * (1.0f - smoothstep(0.75f, 1.0f, behind));
 
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
                         float totalTrail = saturate(trail + patch);
+                        c = mix(c, c * 0.92f + envCol * 0.06f, wetBody);   // lớp ướt mỏng phủ cả thân xe
                         c *= 1.0f - (0.22f + 0.16f * nightWet) * totalTrail;
                         c += envCol * (0.40f + 0.22f * nightWet) * totalTrail;
 
@@ -1047,6 +1052,7 @@ float mapCore(float2 uv, constant Params &p) {
                         float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
                         c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
                         c += envCol * glint * 1.25f + float3(1.0f) * glint * 0.62f;
+                        break;   // mỗi pixel chỉ tính một xe
                     }
                 }
             }
@@ -1465,10 +1471,22 @@ static void ENBLog(NSString *fmt, ...) {
 
 static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)); }
 
+// tên các dylib có chữ "enb" đang được nạp: nhiều hơn một là bị tiêm trùng (gây khung lệch màu, chạy chậm)
+static NSArray<NSString *> *enbImages(void) {
+    NSMutableArray<NSString *> *a = [NSMutableArray array];
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (!n) continue;
+        NSString *f = @(n).lastPathComponent;
+        if ([f.lowercaseString containsString:@"enb"]) [a addObject:f];
+    }
+    return a;
+}
+
 // ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
 #define ENB_MAX_CARS 16
 typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4]; } ENBBox;
-typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; } ENBCar;
+typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; float ped[8][4]; } ENBCar;
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } V3;
 
 static os_unfair_lock gCarLock = OS_UNFAIR_LOCK_INIT;
@@ -1482,6 +1500,7 @@ static void (*shvInit)(uint64_t);
 static void (*shvPush)(uint64_t);
 static uint64_t *(*shvCall)(void);
 static int (*shvAllCars)(int *, int);
+static int (*shvAllPeds)(int *, int);   // để mưa bám xe không dính vào người đứng cạnh xe
 
 static float asF(uint64_t v) { float f; memcpy(&f, &v, 4); return f; }
 static uint64_t *nat(uint64_t hash, int n, const uint64_t *args) {
@@ -1598,6 +1617,26 @@ static void carScript(void) {
                 b->bmin[0] = mn.x - gx; b->bmin[1] = mn.y - gy; b->bmin[2] = mn.z;
                 b->bmax[0] = mx.x + gx; b->bmax[1] = mx.y + gy; b->bmax[2] = mx.z;
             }
+            // người đi bộ gần camera (tối đa 8): vùng quanh họ không vẽ mưa bám xe
+            if (count && shvAllPeds) {
+                static int peds[512];
+                int np = shvAllPeds(peds, 512), m = 0; float pd[8];
+                for (int k = 0; k < np && k < 512; k++) {
+                    v = NV(0x3FEF770D40960D5AULL, (uint32_t)peds[k], 1);
+                    float x = asF(v[0]) - cx, y = asF(v[1]) - cy, z = asF(v[2]) - cz;
+                    float d = x * x + y * y + z * z;
+                    if (d > 900.0f || (m == 8 && d >= pd[7])) continue;
+                    if (*NV(0x997ABD671D25CA0BULL, (uint32_t)peds[k], 0) & 0xFF) continue;   // đang ngồi trong xe
+                    int j = m < 8 ? m++ : 7;
+                    while (j > 0 && pd[j - 1] > d) { pd[j] = pd[j - 1]; memcpy(out.ped[j], out.ped[j - 1], sizeof(out.ped[0])); j--; }
+                    pd[j] = d;
+                    out.ped[j][0] = x * R[0] + y * R[1] + z * R[2];
+                    out.ped[j][1] = x * U[0] + y * U[1] + z * U[2];
+                    out.ped[j][2] = -(x * F[0] + y * F[1] + z * F[2]);
+                    out.ped[j][3] = 1.0f;
+                }
+                out.info[2] = m;
+            }
             out.cam[0] = tanf(asF(*N0(0x80EC114669DAEFF4ULL)) * D * 0.5f);
             out.cam[1] = asF(*N0(0xD0082607100D7193ULL));
             out.cam[2] = asF(*N0(0xDFC8CBC606FDB0FCULL));
@@ -1638,6 +1677,8 @@ static void carConnect(void) {
     shvPush = (void (*)(uint64_t))dlsym(RTLD_DEFAULT, "nativePush64");
     shvCall = (uint64_t *(*)(void))dlsym(RTLD_DEFAULT, "nativeCall");
     shvAllCars = (int (*)(int *, int))dlsym(RTLD_DEFAULT, "worldGetAllVehicles");
+    shvAllPeds = (int (*)(int *, int))dlsym(RTLD_DEFAULT, "worldGetAllPeds");
+    if (!shvAllPeds) ENBLog(@"mưa xe: không có worldGetAllPeds, không loại được người khỏi vùng mưa");
     if (!reg || !shvAllCars || !shvWait || !shvInit || !shvPush || !shvCall) return;
     Dl_info di = {0};
     dladdr((const void *)&carScript, &di);
@@ -2999,7 +3040,7 @@ static NSString *convertFX(NSString *text, int *count) {
     [self.panel addSubview:tint];
 
     // header 50pt
-    UILabel *logo = [self label:@"ENB STUDIO" frame:CGRectMake(18, 12, 96, 26)];
+    UILabel *logo = [self label:@"ENB v54" frame:CGRectMake(18, 12, 96, 26)];
     logo.font = [UIK(UIFont) boldSystemFontOfSize:15];
     [self.panel addSubview:logo];
     self.info = [self label:@"" frame:CGRectMake(118, 14, MAX(W - 118 - 184, 40), 22)];
@@ -3044,6 +3085,9 @@ static NSString *convertFX(NSString *text, int *count) {
     self.status.font = [UIK(UIFont) systemFontOfSize:11];
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
     [self.panel addSubview:self.status];
+    NSArray<NSString *> *mods = enbImages();
+    ENBLog(@"v54: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
+    if (mods.count > 1) self.status.text = [NSString stringWithFormat:@"⚠ Đang nạp %d bản ENB: %@", (int)mods.count, [mods componentsJoinedByString:@", "]];
     self.hint = nil;
 
     // ----- các tab thông số -----
