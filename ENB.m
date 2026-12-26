@@ -2671,7 +2671,7 @@ static void capturePhoto(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) 
             CGBitmapInfo info = kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little;
             if (rgba) info = kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big;
             CGImageRef cg = CGImageCreate(w,h,8,32,stride,cs,info,provider,NULL,false,kCGRenderingIntentDefault);
-            UIImage *img = cg ? [NSClassFromString(@"UIImage") imageWithCGImage:cg] : nil;
+            UIImage *img = cg ? [UIImage imageWithCGImage:cg] : nil;
             if (cg) CGImageRelease(cg);
             CGColorSpaceRelease(cs); CGDataProviderRelease(provider);
             if (!img) { photoNotice(@"Không tạo được ảnh."); return; }
@@ -2738,7 +2738,7 @@ static void install(void) {
 #pragma mark - Menu trong game
 
 // Lấy lớp UIKit lúc chạy: lệnh build không cần -framework UIKit
-#define UIK(n) NSClassFromString(@#n)
+#define UIK(n) n
 
 typedef struct { const char *key, *title; size_t off; float lo, hi; int cat; } MenuItem;
 #define ITEM(k, t, f, lo, hi, c) { k, t, offsetof(ENBParams, f), lo, hi, c }
