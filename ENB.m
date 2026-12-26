@@ -85,6 +85,7 @@ typedef struct {
     float nightTrails, roadSparkle, lensDistort, bokehHex;
     float spotMeter, dryRoadRefl, weatherTint, swirlBokeh, skyLum, leafLum, warmLum, foveatedSharp, trailDecay, dlssFirefly, dlssMaterial, dlssGI, dlssTemporal, dlssSkin, dlssOpticalFlow, dlssSuperRes, dlssEdge, dlssMicroShadow;
     float carHeadlightPool, ssrtgi, skyExposure, groundContrast, nightStars, aurora, rainbow, carFocus, dashGlow, bodycam, impactFx, waterDepthTint, cloudContrast, sodiumFix;
+    float lumaDetail, edgeCrisp, antiRing, texClarity, charDetail;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -104,6 +105,7 @@ static ENBParams gCfg = {
     .trailDecay = 0.5f,
     .skyExposure = 1.0f, .groundContrast = 1.0f,
     .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,
+    .lumaDetail = 0.0f, .edgeCrisp = 0.0f, .antiRing = 0.0f, .texClarity = 0.0f, .charDetail = 0.65f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
 static float gFov = 55.0f;
@@ -123,6 +125,7 @@ static NSString *shaderSource(void) {
         float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
         float spotMeter; float dryRoadRefl; float weatherTint; float swirlBokeh; float skyLum; float leafLum; float warmLum; float foveatedSharp; float trailDecay; float dlssFirefly; float dlssMaterial; float dlssGI; float dlssTemporal; float dlssSkin; float dlssOpticalFlow; float dlssSuperRes; float dlssEdge; float dlssMicroShadow;
         float carHeadlightPool; float ssrtgi; float skyExposure; float groundContrast; float nightStars; float aurora; float rainbow; float carFocus; float dashGlow; float bodycam; float impactFx; float waterDepthTint; float cloudContrast; float sodiumFix;
+        float lumaDetail; float edgeCrisp; float antiRing; float texClarity; float charDetail;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -515,6 +518,17 @@ float hudCalm(float2 uv) {
                  * (1.0f - smoothstep(15.0f, 30.0f, linDepth(z0, p)))
                  * (1.0f - mapFade(uv, p)) * (p.dlssSkin * (1.0f - calm));
         }
+        // Mask da doc lap voi thanh dlssSkin; chi la uoc luong mau, khong phai segmentation.
+        float sharpSkin = 0.0f;
+        if (!sky0 && (p.lumaDetail > 0.0f || p.edgeCrisp > 0.0f || p.texClarity > 0.0f)) {
+            float sy = dot(base.rgb, float3(0.299f, 0.587f, 0.114f));
+            float scb = (base.b - sy) * 0.564f + 0.5f;
+            float scr = (base.r - sy) * 0.713f + 0.5f;
+            sharpSkin = smoothstep(0.30f, 0.35f, scb) * (1.0f - smoothstep(0.47f, 0.50f, scb))
+                      * smoothstep(0.525f, 0.55f, scr) * (1.0f - smoothstep(0.64f, 0.69f, scr))
+                      * smoothstep(0.10f, 0.22f, sy) * smoothstep(0.0f, 0.04f, base.r - base.g);
+            if (p.hasDepth != 0u) sharpSkin *= 1.0f - smoothstep(15.0f, 30.0f, linDepth(z0, p));
+        }
         float3 avg = (t0 + t1 + t2 + t3) * 0.25f;
         float boost = max(p.sharpen - 1.0f, 0.0f);
         float3 det = (m0 - avg) * p.sharpen * (0.6f + 0.25f * boost);
@@ -533,7 +547,6 @@ float hudCalm(float2 uv) {
         if (p.foveatedSharp > 0.001f) det *= 1.0f - 0.8f * p.foveatedSharp * smoothstep(0.35f, 1.6f, dot(q, q));
         float3 room = (hi - lo) * (0.12f + 0.40f * push) + 0.006f + 0.015f * push;
         det *= 1.0f - 0.9f * p.fxaa * smoothstep(0.08f, 0.22f, edgeR);
-        det *= 1.0f - 0.75f * skin;
         det *= 1.0f - 0.6f * edgeW;
         det *= 1.0f - calm;
         c = clamp(c + det, min(lo, c) - room, max(hi, c) + room);
@@ -547,6 +560,30 @@ float hudCalm(float2 uv) {
             float g3 = smoothstep(0.008f, 0.030f, abs(d3)) * (1.0f - smoothstep(0.10f, 0.28f, abs(d3)));
             float add = clamp(d1 * g1 * 0.9f + d3 * g3 * 0.45f, -0.06f, 0.06f);
             c += float3(add * (p.dlssSuperRes * (1.0f - calm)) * (1.0f - speck) * (1.0f - skin) * (1.0f - mapFade(uv, p)));
+        }
+        // Ultra Sharp: chi tiet luminance 1 / 2.5 / 5 pixel, khong tang chroma.
+        float sharpKeep = (1.0f - mapFade(uv, p)) * (1.0f - sharpSkin) * (1.0f - calm);
+        if (sky0) sharpKeep = 0.0f;
+        if (p.lumaDetail > 0.001f && sharpKeep > 0.001f) {
+            float d1 = lm0 - (l0 + l1 + l2 + l3) * 0.25f;
+            float2 o2 = px * 2.5f, o5 = px * 5.0f;
+            float d2 = lm0 - 0.25f * (luma(src.sample(smp, uv + float2(o2.x,0), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(o2.x,0), level(0.0f)).rgb)
+                         + luma(src.sample(smp, uv + float2(0,o2.y), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(0,o2.y), level(0.0f)).rgb));
+            float d5 = lm0 - 0.25f * (luma(src.sample(smp, uv + float2(o5.x,0), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(o5.x,0), level(0.0f)).rgb)
+                         + luma(src.sample(smp, uv + float2(0,o5.y), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(0,o5.y), level(0.0f)).rgb));
+            float d = 0.50f*d1 + 0.30f*d2 + 0.20f*d5;
+            float gate = smoothstep(0.003f, 0.018f, abs(d)) * (1.0f - smoothstep(0.08f, 0.22f, abs(d)));
+            c += float3(clamp(d * gate * p.lumaDetail * sharpKeep * (1.0f - speck), -0.035f, 0.035f));
+        }
+        if (p.edgeCrisp > 0.001f && p.hasDepth != 0u && sharpKeep > 0.001f) {
+            float zc = linDepth(z0, p);
+            float dz = max(max(abs(linDepth(rawDepth(dep, uv + float2(px.x,0), p), p) - zc),
+                               abs(linDepth(rawDepth(dep, uv - float2(px.x,0), p), p) - zc)),
+                           max(abs(linDepth(rawDepth(dep, uv + float2(0,px.y), p), p) - zc),
+                               abs(linDepth(rawDepth(dep, uv - float2(0,px.y), p), p) - zc)));
+            float boundary = smoothstep(0.015f, 0.08f, dz / max(zc, 0.1f));
+            float local = lm0 - (l0 + l1 + l2 + l3) * 0.25f;
+            c += float3(clamp(local, -0.04f, 0.04f) * boundary * p.edgeCrisp * sharpKeep * (1.0f - speck) * 0.45f);
         }
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
@@ -564,12 +601,72 @@ float hudCalm(float2 uv) {
             c += float3(d * p.detail * 0.8f * (1.0f - mapFade(uv, p)) * (1.0f - skin) * (1.0f - calm));
         }
 
-        // da: mịn lại và thêm lớp tán xạ ấm dưới da
-        if (skin > 0.001f) {
-            float3 softS = src.sample(smp, uv, level(1.3f)).rgb;
-            float edgeKeep = 1.0f - smoothstep(0.10f, 0.25f, edgeR);             // giữ nét mắt, môi, viền
-            c = mix(c, softS, 0.40f * skin * edgeKeep);
-            c += float3(0.045f, 0.016f, 0.004f) * (skin * (0.35f + luma(softS))) * (1.0f - saturate(c));
+        // Texture clarity: midtone local contrast, khong thay doi mau truc tiep.
+        if (p.texClarity > 0.001f && sharpKeep > 0.001f) {
+            float y = luma(base.rgb);
+            float mid = smoothstep(0.08f, 0.28f, y) * (1.0f - smoothstep(0.70f, 0.92f, y));
+            float d = y - luma(mip4);
+            float textureGate = smoothstep(0.004f, 0.025f, abs(d)) * (1.0f - smoothstep(0.10f, 0.30f, abs(d)));
+            c += float3(clamp(d * p.texClarity * 0.35f, -0.035f, 0.035f) * mid * textureGate * sharpKeep * (1.0f - speck));
+        }
+        // Clamp luma after all existing sharpening and the new detail passes.
+        if (p.antiRing > 0.001f) {
+            float lowY = min(min(l0,l1), min(l2,l3));
+            float highY = max(max(l0,l1), max(l2,l3));
+            float cy = luma(c), bounded = clamp(cy, min(lowY,lm0), max(highY,lm0));
+            c += float3((bounded - cy) * p.antiRing * (1.0f - mapFade(uv,p)) * (1.0f - calm));
+        }
+        // Character detail: tach tan so tren luminance, khong lam mo truc tiep RGB.
+        // Mask mau da + lan can gan da chi la heuristic; khong co object ID.
+        if (!sky0 && p.hasDepth != 0u && (p.dlssSkin > 0.001f || p.charDetail > 0.001f)) {
+            float zc = linDepth(z0, p);
+            float nearChar = 1.0f - smoothstep(16.0f, 20.0f, zc);
+            float maskSkin = sharpSkin;
+            float sy = dot(m0, float3(0.299f, 0.587f, 0.114f));
+            float cb = (m0.b - sy) * 0.564f + 0.5f;
+            float cr = (m0.r - sy) * 0.713f + 0.5f;
+            maskSkin = smoothstep(0.30f, 0.35f, cb) * (1.0f - smoothstep(0.47f, 0.50f, cb))
+                     * smoothstep(0.525f, 0.55f, cr) * (1.0f - smoothstep(0.64f, 0.69f, cr))
+                     * smoothstep(0.10f, 0.22f, sy) * smoothstep(0.0f, 0.04f, m0.r - m0.g);
+            float cloth = 0.0f;
+            // Tim mau da lan can, chi lan sang pixel cung do sau (goi y trang phuc).
+            if (nearChar > 0.001f && p.charDetail > 0.001f) {
+                for (int j = 0; j < 4; ++j) {
+                    float2 off = j == 0 ? float2(12.0f,0.0f) : j == 1 ? float2(-12.0f,0.0f) : j == 2 ? float2(0.0f,12.0f) : float2(0.0f,-12.0f);
+                    float2 u = clamp(uv + off * px, float2(0.0f), float2(1.0f));
+                    float3 v = src.sample(smp, u, level(0.0f)).rgb;
+                    float y = dot(v, float3(0.299f, 0.587f, 0.114f));
+                    float bc = (v.b-y)*0.564f+0.5f, rc = (v.r-y)*0.713f+0.5f;
+                    float m = smoothstep(0.30f,0.35f,bc)*(1.0f-smoothstep(0.47f,0.50f,bc))
+                            * smoothstep(0.525f,0.55f,rc)*(1.0f-smoothstep(0.64f,0.69f,rc))
+                            * smoothstep(0.10f,0.22f,y)*smoothstep(0.0f,0.04f,v.r-v.g);
+                    float zn = linDepth(rawDepth(dep, u, p), p);
+                    cloth = max(cloth, m * (1.0f-smoothstep(0.04f,0.12f,abs(zn-zc)/max(zc,0.1f))));
+                }
+            }
+            float region = nearChar * max(maskSkin, cloth * 0.75f) * (1.0f-mapFade(uv,p)) * (1.0f-calm);
+            if (region > 0.001f) {
+                float2 o = px * 2.5f;
+                float low = 0.25f * (luma(src.sample(smp,uv+float2(o.x,0),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv-float2(o.x,0),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv+float2(0,o.y),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv-float2(0,o.y),level(0.0f)).rgb));
+                float d = lm0-low;
+                float gate = smoothstep(0.004f,0.018f,abs(d))*(1.0f-smoothstep(0.07f,0.18f,abs(d)));
+                float detailChar = clamp(d*gate*p.charDetail*region*(1.0f-speck)*0.85f,-0.035f,0.035f);
+                c += float3(detailChar);
+                // Chi lam diu mau/anh sang nen; giu lai bien va chi tiet trung tan.
+                float3 lowColor = src.sample(smp,uv,level(1.3f)).rgb;
+                float skinAmt = nearChar*maskSkin*p.dlssSkin*(1.0f-calm)*(1.0f-mapFade(uv,p));
+                float flat = 1.0f-smoothstep(0.025f,0.10f,edgeR);
+                c += (lowColor-m0)*(0.12f*skinAmt*flat*(1.0f-speck));
+                // Am nhe o midtone va glint gioi han o highlight; khong tao mat/moi gia.
+                float y = saturate(lm0);
+                float warm = skinAmt*smoothstep(0.10f,0.30f,y)*(1.0f-smoothstep(0.55f,0.85f,y));
+                c += float3(0.012f,0.004f,0.001f)*warm;
+                float glint = skinAmt*smoothstep(0.65f,0.90f,y)*smoothstep(0.01f,0.06f,lm0-low)*(1.0f-speck);
+                c += float3(0.012f,0.011f,0.009f)*glint;
+            }
         }
 
         // DLSS 5 (2): phân 4 nhóm vật liệu theo màu + vân (nhựa đường còn được nhận thêm theo pháp tuyến ở dưới)
@@ -1005,77 +1102,53 @@ float hudCalm(float2 uv) {
                     float3 hi = car.box[ci].bmax.xyz - q3;
                     if (lo.x > -0.30f && lo.y > -0.40f && lo.z > -0.05f &&
                         hi.x > -0.30f && hi.y > -0.40f && hi.z > -0.25f) {   // hộp xe hay lệch dọc theo xe: nới để không hụt đuôi, cốp
-                        float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
-                        bool topFace = nC.z >= max(nC.x, nC.y);
-                        float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
-                        float wind = saturate(car.box[ci].bmax.w);
-                        // giọt nhỏ đứng yên trên xe; giọt lớn chảy loang xuống theo dốc; xe chạy thêm vệt nước nhoè đứng yên
-                        float still = 1.0f - smoothstep(0.0f, 0.35f, car.box[ci].bmax.w);
-                        // Vehicle-local coordinates: stationary beads do not depend on speed or rain phase.
+                        // Fixed 3-D vehicle-local droplets: no screen UV, camera-facing
+                        // projection or time phase. The same surface point keeps its bead.
                         float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;
                         float amount = saturate(p.dropAmount);
                         float size = clamp(p.dropSize, 0.2f, 1.5f);
-                        float scale = mix(9.0f, 19.0f, amount);
-                        float2 cell = carUV * scale;
-                        float2 id = floor(cell);
-                        float seed = hash21(id + float2(19.7f, 8.1f));
-                        float2 jitter = float2(hash21(id + 7.1f), hash21(id + 31.7f));
-                        float2 d = fract(cell) - (0.24f + jitter * 0.52f);
-                        float radius = mix(0.10f, 0.24f, seed) * size;
-                        // Analytic soft edge, with a bounded footprint at distance.
-                        float aa = clamp(pxM * scale * 0.65f, 0.008f, 0.14f);
-                        float bead = (1.0f - smoothstep(max(radius - aa, 0.0f), radius + aa, length(d))) * step(0.20f, seed);
-                        float detailFade = 1.0f - smoothstep(0.18f, 0.48f, pxM * scale);
-                        bead *= detailFade;
-                        float2 microCell = carUV * mix(24.0f, 37.0f, amount);
-                        float2 mi = floor(microCell);
-                        float ms = hash21(mi + float2(113.4f, 67.8f));
-                        float2 md = fract(microCell) - (0.22f + 0.56f * float2(hash21(mi + 19.3f), hash21(mi + 43.1f)));
-                        float mr = mix(0.09f, 0.18f, ms) * size;
-                        float maa = clamp(pxM * mix(24.0f, 37.0f, amount) * 0.6f, 0.008f, 0.12f);
-                        float micro = (1.0f - smoothstep(max(mr - maa, 0.0f), mr + maa, length(md))) * step(0.28f, ms);
-                        micro *= 1.0f - smoothstep(0.12f, 0.32f, pxM * mix(24.0f, 37.0f, amount));
-                        // Runoff: a continuous lane per column. Head and tail share the same seed;
-                        // no new random seed at each vertical cell boundary.
-                        float2 suv = carUV;
-                        if (topFace) {
-                            float ny = dot(car.box[ci].r1.xyz, nS);
-                            suv.y *= ny > 0.12f ? -1.0f : 1.0f;
-                        }
-                        float2 flowUV = suv * mix(5.5f, 9.0f, amount);
-                        float lane = floor(flowUV.x);
-                        float fs = hash21(float2(lane, 53.3f));
-                        float phase = fract(fs * 7.31f - car.rain.y * p.dropSpeed * 0.30f * (0.6f + 0.8f * fs));
-                        float path = 0.20f + 0.60f * hash21(float2(lane, 11.9f));
-                        path += (vnoise(float2(lane * 0.7f, flowUV.y * 0.35f)) - 0.5f) * 0.10f;
-                        float dx = fract(flowUV.x) - path;
-                        float behind = fract(phase - flowUV.y + 1.0f);
-                        float signedY = fract(flowUV.y - phase + 0.5f) - 0.5f;
-                        float hr = mix(0.12f, 0.23f, hash21(float2(lane, 91.2f))) * size;
-                        float hd = length(float2(dx, signedY * 0.82f));
-                        float haa = clamp(pxM * mix(5.5f, 9.0f, amount) * 0.6f, 0.01f, 0.15f);
-                        float laneOn = step(0.38f, fs);
-                        float head = (1.0f - smoothstep(max(hr - haa, 0.0f), hr + haa, hd)) * laneOn;
-                        float width = hr * (0.65f + 0.85f * behind) * (0.75f + 0.5f * vnoise(flowUV * float2(3.0f, 2.0f)));
-                        float trail = (1.0f - smoothstep(width * 0.35f, width + haa, abs(dx))) *
-                                      (1.0f - smoothstep(0.08f, 0.85f, behind)) * laneOn;
-                        float flowFade = 1.0f - smoothstep(0.30f, 0.85f, pxM * mix(5.5f, 9.0f, amount));
-                        float activeFlow = saturate(car.rain.z);
-                        head *= flowFade * activeFlow;
-                        trail *= flowFade * activeFlow;
-                        float patch = smoothstep(0.48f, 0.78f, vnoise(carUV * 6.5f + float2(0.0f, 4.7f))) * 0.16f;
+                        float scale = 12.0f;
+                        float3 cell = q3 * scale;
+                        float3 id = floor(cell);
+                        float2 key = id.xy + float2(id.z * 37.17f, id.z * 19.31f);
+                        float seed = hash21(key + float2(19.7f, 8.1f));
+                        float3 jitter = float3(hash21(key + 7.1f), hash21(key + 31.7f), hash21(key + 57.2f));
+                        float3 delta = fract(cell) - (0.30f + jitter * 0.40f);
+                        float radius = mix(0.12f, 0.23f, seed) * min(size, 1.25f);
+                        float aa = clamp(pxM * scale * 0.55f, 0.008f, 0.10f);
+                        float dist = length(delta);
+                        float fade = 1.0f - smoothstep(0.12f, 0.32f, pxM * scale);
+                        float on = step(1.0f - 0.78f * amount, seed);
+                        float bead = (1.0f - smoothstep(max(radius-aa, 0.0f), radius+aa, dist)) * on * fade;
+                        // Soft meniscus, not an opaque plastic outline.
+                        float rim = smoothstep(radius * 0.58f, radius * 0.92f, dist) * bead;
+                        float3 mc = q3 * 24.0f;
+                        float3 mid = floor(mc);
+                        float2 mk = mid.xy + float2(mid.z * 31.71f, mid.z * 47.13f);
+                        float ms = hash21(mk + 113.4f);
+                        float3 md = fract(mc) - (0.30f + 0.40f * float3(hash21(mk + 19.3f), hash21(mk + 43.1f), hash21(mk + 72.4f)));
+                        float mr = mix(0.10f, 0.19f, ms) * min(size, 1.2f);
+                        float maa = clamp(pxM * 24.0f * 0.5f, 0.008f, 0.10f);
+                        float micro = (1.0f - smoothstep(max(mr-maa, 0.0f), mr+maa, length(md))) *
+                            step(1.0f - 0.65f * amount, ms) * (1.0f - smoothstep(0.10f, 0.26f, pxM * 24.0f));
+                        float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
+                        float side = 1.0f - smoothstep(0.45f, 0.85f, nC.z);
+                        float2 sideUV = nC.x >= nC.y ? q3.yz : q3.xz;
+                        float streakNoise = vnoise(sideUV * float2(19.0f, 2.4f) + float2(7.3f, 2.1f));
+                        float trail = smoothstep(0.70f, 0.91f, streakNoise) * side * 0.16f;
+                        float patch = smoothstep(0.45f, 0.80f, vnoise(q3.xy * 3.5f + q3.z * 1.7f)) * 0.08f;
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
-                        float nightWet = smoothstep(0.2f, 0.65f, p.night);
-                        float totalTrail = saturate(trail + patch) * wetBody;
-                        c *= 1.0f - (0.16f + 0.10f * nightWet) * totalTrail;
-                        c += envCol * (0.24f + 0.12f * nightWet) * totalTrail;
-                        float dropMask = saturate(bead + micro * 0.65f + head) * wetBody;
-                        float glint0 = pow(saturate(1.0f - length(d - float2(-0.28f, 0.30f) * radius) / max(radius * 0.60f, 1e-4f)), 2.0f) * bead;
-                        float glintM = pow(saturate(1.0f - length(md - float2(-0.25f, 0.28f) * mr) / max(mr * 0.60f, 1e-4f)), 2.0f) * micro;
-                        float glintH = pow(saturate(1.0f - length(float2(dx, signedY * 0.82f) - float2(-0.25f, 0.28f) * hr) / max(hr * 0.60f, 1e-4f)), 2.0f) * head;
-                        float glint = saturate(glint0 + 0.65f * glintM + glintH) * wetBody;
-                        c *= 1.0f - 0.28f * dropMask;
-                        c += envCol * glint * 0.95f + float3(1.0f) * glint * 0.28f;
+                        float wetFilm = saturate(trail + patch) * wetBody;
+                        c *= 1.0f - 0.08f * wetFilm;
+                        c += envCol * 0.08f * wetFilm;
+                        float dropMask = saturate(bead + micro * 0.7f) * wetBody;
+                        // A restrained, off-centre reflection tinted by the scene.
+                        // At night avoid white dots and retain a dark transparent bead.
+                        float glint = (pow(saturate(1.0f - length(delta - float3(-0.25f, 0.22f, 0.12f) * radius) / max(radius * 0.72f, 1e-4f)), 2.0f) * bead +
+                            0.45f * pow(saturate(1.0f - length(md - float3(-0.22f, 0.22f, 0.10f) * mr) / max(mr * 0.72f, 1e-4f)), 2.0f) * micro) * wetBody;
+                        float nightDim = mix(1.0f, 0.32f, saturate(p.night));
+                        c *= 1.0f - 0.07f * dropMask - 0.07f * rim * wetBody;
+                        c += envCol * glint * (0.30f * nightDim);
                         if (car.info.y > 0.5f) c = mix(c, float3(0.1f, 1.0f, 0.2f), 0.45f);   // xem vùng mưa xe: xanh = đang được phủ
                         break;   // mỗi pixel chỉ tính một xe
                     }
@@ -1729,6 +1802,14 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n == 29) { // Ultra Sharp 4K: nen mau QuantV, chi tiet tiet che
+        applyPreset(27);
+        gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.cas = 1.15f;
+        gCfg.sharpen = 1.45f; gCfg.fxaa = 0.05f; gCfg.grain = 0.0f;
+        gCfg.lumaDetail = 0.65f; gCfg.edgeCrisp = 0.40f;
+        gCfg.antiRing = 0.90f; gCfg.texClarity = 0.35f; gCfg.charDetail = 0.85f;
+        return;
+    }
     if (n == 28) { // Bodycam Police
         applyPreset(15);
         gCfg.bodycam = 0.85f; gCfg.lensDistort = 0.08f; gCfg.bleach = 0.25f;
@@ -1740,7 +1821,7 @@ static void applyPreset(int n) {
         applyPreset(6);
         // hệ thống DLSS 5
         gCfg.dlssTemporal = 0.68f; gCfg.dlssOpticalFlow = 0.75f; gCfg.dlssFirefly = 0.88f; gCfg.dlssEdge = 0.85f; gCfg.dlssSuperRes = 0.95f;
-        gCfg.dlssMaterial = 0.85f; gCfg.dlssMicroShadow = 0.85f; gCfg.dlssSkin = 0.35f; gCfg.dlssGI = 0.82f;
+        gCfg.charDetail = 0.65f; gCfg.dlssMaterial = 0.85f; gCfg.dlssMicroShadow = 0.85f; gCfg.dlssSkin = 0.35f; gCfg.dlssGI = 0.82f;
         // nét vi mô
         gCfg.sharpen = 1.35f; gCfg.cas = 0.68f; gCfg.foveatedSharp = 0.65f; gCfg.clarity = 0.22f; gCfg.detail = 0.55f; gCfg.fxaa = 0.22f; gCfg.deband = 0.40f;
         // màu và ánh sáng
@@ -1894,7 +1975,11 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"cardebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
-        if ([k isEqualToString:@"enable"]) gCfg.enable = v > 0.5f;
+        if ([k isEqualToString:@"lumadetail"]) gCfg.lumaDetail = clampf(v, 0, 1.5f);
+        else if ([k isEqualToString:@"edgecrisp"]) gCfg.edgeCrisp = clampf(v, 0, 1.5f);
+        else if ([k isEqualToString:@"antiring"]) gCfg.antiRing = clampf(v, 0, 1);
+        else if ([k isEqualToString:@"texclarity"]) gCfg.texClarity = clampf(v, 0, 1.5f);
+        else if ([k isEqualToString:@"enable"]) gCfg.enable = v > 0.5f;
         else if ([k isEqualToString:@"sharpen"]) gCfg.sharpen = clampf(v, 0, 3);
         else if ([k isEqualToString:@"bloom"]) gCfg.bloom = clampf(v, 0, 1);
         else if ([k isEqualToString:@"levels"]) gCfg.levels = clampf(v, 0, 1);
@@ -1976,6 +2061,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"dlssmaterial"]) gCfg.dlssMaterial = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlssgi"]) gCfg.dlssGI = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlsstemporal"]) gCfg.dlssTemporal = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"chardetail"]) gCfg.charDetail = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dlssskin"]) gCfg.dlssSkin = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlssopticalflow"]) gCfg.dlssOpticalFlow = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlsssuperres"]) gCfg.dlssSuperRes = clampf(v, 0.0f, 1.0f);
@@ -2532,12 +2618,74 @@ static void h_presentAfter(id s, SEL c, id d, CFTimeInterval t) {
     objc_setAssociatedObject(s, &kDrawKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     o_presentAfter(s, c, d, t);
 }
+
+// Photo Mode Pro: capture the post-processed drawable on the GPU, then save via Photos.
+// Requires NSPhotoLibraryAddUsageDescription in the host app's Info.plist.
+static int gPhotoRequest = 0;
+static void photoNotice(NSString *message) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSLog(@"[AURORA Photo] %@", message);
+        UIAlertController *a = [NSClassFromString(@"UIAlertController") alertControllerWithTitle:@"Photo Mode Pro" message:message preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[NSClassFromString(@"UIAlertAction") actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        UIWindow *w = nil;
+        for (UIWindow *candidate in [UIApplication sharedApplication].windows) if (candidate.isKeyWindow) { w = candidate; break; }
+        UIViewController *vc = w.rootViewController;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        if (vc && ![vc isKindOfClass:NSClassFromString(@"UIAlertController")]) [vc presentViewController:a animated:YES completion:nil];
+    });
+}
+@interface AuroraPhotoWriter : NSObject
++ (void)finished:(UIImage *)image error:(NSError *)error context:(void *)context;
+@end
+@implementation AuroraPhotoWriter
++ (void)finished:(UIImage *)image error:(NSError *)error context:(void *)context {
+    (void)image; (void)context;
+    photoNotice(error ? [NSString stringWithFormat:@"Không lưu được: %@", error.localizedDescription] : @"Đã lưu ảnh vào thư viện.");
+}
+@end
+static void capturePhoto(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
+    if (!__atomic_exchange_n(&gPhotoRequest, 0, __ATOMIC_ACQ_REL)) return;
+    if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"]) {
+        photoNotice(@"Thiếu NSPhotoLibraryAddUsageDescription trong Info.plist của ứng dụng."); return;
+    }
+    id<MTLTexture> t = drawable.texture;
+    MTLPixelFormat f = t.pixelFormat;
+    BOOL bgra = f == MTLPixelFormatBGRA8Unorm || f == MTLPixelFormatBGRA8Unorm_sRGB;
+    BOOL rgba = f == MTLPixelFormatRGBA8Unorm || f == MTLPixelFormatRGBA8Unorm_sRGB;
+    if (!t || (!bgra && !rgba) || t.framebufferOnly) { photoNotice(@"Định dạng khung hình không hỗ trợ chụp ảnh."); return; }
+    NSUInteger w = t.width, h = t.height, stride = (w * 4 + 255) & ~(NSUInteger)255;
+    id<MTLBuffer> buf = [cb.device newBufferWithLength:stride*h options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> blit = buf ? [cb blitCommandEncoder] : nil;
+    if (!blit) { photoNotice(@"Không cấp phát được bộ nhớ chụp ảnh."); return; }
+    [blit copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(w,h,1) toBuffer:buf destinationOffset:0 destinationBytesPerRow:stride destinationBytesPerImage:stride*h];
+    [blit endEncoding];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted) { photoNotice(@"GPU không hoàn tất khung hình."); return; }
+        NSData *data = [NSData dataWithBytes:buf.contents length:stride*h];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typedef void (*SaveFn)(UIImage *, id, SEL, void *);
+            SaveFn save = (SaveFn)dlsym(RTLD_DEFAULT, "UIImageWriteToSavedPhotosAlbum");
+            if (!save) { photoNotice(@"Không tìm thấy chức năng lưu ảnh iOS."); return; }
+            CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGBitmapInfo info = kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little;
+            if (rgba) info = kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big;
+            CGImageRef cg = CGImageCreate(w,h,8,32,stride,cs,info,provider,NULL,false,kCGRenderingIntentDefault);
+            UIImage *img = cg ? [NSClassFromString(@"UIImage") imageWithCGImage:cg] : nil;
+            if (cg) CGImageRelease(cg);
+            CGColorSpaceRelease(cs); CGDataProviderRelease(provider);
+            if (!img) { photoNotice(@"Không tạo được ảnh."); return; }
+            save(img, [AuroraPhotoWriter class], @selector(finished:error:context:), NULL);
+        });
+    }];
+}
 static void (*o_commit)(id, SEL);
 static void h_commit(id s, SEL c) {
     id d = objc_getAssociatedObject(s, &kDrawKey);
     if (d) {
         objc_setAssociatedObject(s, &kDrawKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         encodeENB(s, d);
+        capturePhoto(s, d);
     }
     o_commit(s, c);
 }
@@ -2602,6 +2750,11 @@ static const MenuItem kItems[] = {
     ITEM("dropspeed", "Tốc độ chảy giọt", dropSpeed, 0.0f, 2.0f, 2),
     ITEM("carsync", "Giọt mưa bám theo xe", carSync, 0.0f, 2.0f, 2),
     ITEM("carlag", "Bù trễ camera xoay", carLag, 0.0f, 4.0f, 2),
+    ITEM("chardetail", "Nét chi tiết nhân vật", charDetail, 0, 1.5f, 0),
+    ITEM("lumadetail", "Chi tiết sáng 3 tầng", lumaDetail, 0, 1.5f, 0),
+    ITEM("edgecrisp", "Nét biên theo chiều sâu", edgeCrisp, 0, 1.5f, 0),
+    ITEM("antiring", "Khử viền sáng giả", antiRing, 0, 1, 0),
+    ITEM("texclarity", "Rõ vân bề mặt", texClarity, 0, 1.5f, 0),
     ITEM("dlssfirefly", "DLSS 5: khử loé li ti", dlssFirefly, 0, 1, 0),
     ITEM("dlssmaterial", "DLSS 5: vật liệu", dlssMaterial, 0, 1, 2),
     ITEM("dlssgi", "DLSS 5: ánh sáng nảy", dlssGI, 0, 1, 2),
@@ -2812,6 +2965,7 @@ static NSString *convertFX(NSString *text, int *count) {
 // giá trị "tắt" của từng mục; NAN = mục khoảng cách / cỡ, không có công tắc
 
 @interface ENBMenu : NSObject <UIDocumentPickerDelegate>
+@property (nonatomic) BOOL studioActive;
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, strong) UIView *panel;
@@ -3048,9 +3202,9 @@ static NSString *convertFX(NSString *text, int *count) {
 
     // nửa phải màn hình, nửa trái để trống nhìn nhân vật / xe
     self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake(ww - W - MAX(8, safe.right * 0.5), (wh - H) / 2, W, H)];
-    self.panel.layer.cornerRadius = 28;
+    self.panel.layer.cornerRadius = 22;
     self.panel.layer.borderWidth = 1;
-    self.panel.layer.borderColor = [self rgb:0x5CEBBF a:1].CGColor;
+    self.panel.layer.borderColor = [self rgb:0x5CEBBF a:0.55].CGColor;
     self.panel.clipsToBounds = YES;
     self.panel.hidden = YES;
     UIVisualEffectView *glass = [[UIK(UIVisualEffectView) alloc] initWithEffect:
@@ -3060,11 +3214,11 @@ static NSString *convertFX(NSString *text, int *count) {
     UIView *tint = [[UIK(UIView) alloc] initWithFrame:self.panel.bounds];
     tint.userInteractionEnabled = NO;
     tint.alpha = 0.75;
-    [self gradient:tint from:0x101828 to:0x05080f radius:28];
+    [self gradient:tint from:0x14263A to:0x080D19 radius:22];
     [self.panel addSubview:tint];
 
     // header 50pt
-    UILabel *logo = [self label:@"ENB v62" frame:CGRectMake(18, 12, 96, 26)];
+    UILabel *logo = [self label:@"AURORA • ENB" frame:CGRectMake(14, 12, 104, 26)];
     logo.font = [UIK(UIFont) boldSystemFontOfSize:15];
     [self.panel addSubview:logo];
     self.info = [self label:@"" frame:CGRectMake(118, 14, MAX(W - 118 - 184, 40), 22)];
@@ -3110,7 +3264,7 @@ static NSString *convertFX(NSString *text, int *count) {
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
     [self.panel addSubview:self.status];
     NSArray<NSString *> *mods = enbImages();
-    ENBLog(@"v62: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
+    ENBLog(@"Aurora ENB: dylib đang nạp: %@", [mods componentsJoinedByString:@", "]);
     if (mods.count > 1) self.status.text = [NSString stringWithFormat:@"⚠ Đang nạp %d bản ENB: %@", (int)mods.count, [mods componentsJoinedByString:@", "]];
     self.hint = nil;
 
@@ -3130,7 +3284,7 @@ static NSString *convertFX(NSString *text, int *count) {
         {2, "Hiệu ứng xe và ánh sáng", "carheadlightpool ssrtgi dashglow sodiumfix carfocus impactfx"},
         {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
         {4, "Bodycam", "bodycam"},
-        {3, "Độ nét", "sharpen cas clarity detail foveatedsharp"},
+        {3, "Độ nét", "sharpen cas clarity detail foveatedsharp chardetail lumadetail edgecrisp antiring texclarity"},
         {3, "Làm mịn", "fxaa deband"},
         {4, "Ống kính", "dof dofstart autofocus bokehlight bokehhex swirlbokeh tilt lensdistort lensdirt vignette aberration grain letterbox"},
         {4, "Chuyển động và phong cách", "speedfx heat vhs toon lightning glow glowhue split"},
@@ -3191,6 +3345,7 @@ static NSString *convertFX(NSString *text, int *count) {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"Ultra Sharp 4K", 29, 0x0ea5e9, 0x312e81},
         {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Bodycam Police", 28, 0x64748b, 0x172554},
         {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
         {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
@@ -3464,14 +3619,26 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     self.status.text = [NSString stringWithFormat:@"Đang dùng ô %d", (int)b.tag];
 }
 - (void)photo {
+    if (self.studioActive) return;
+    self.studioActive = YES;
     ENBParams before = gCfg;
-    gCfg.autofocus = 0.5f; gCfg.letterbox = 0.09f; gCfg.split = 0;
+    gCfg.carFocus = 0.80f; gCfg.bokehLight = 0.65f; gCfg.bokehHex = 0.70f;
+    gCfg.fxaa = 0.0f; gCfg.dlssSuperRes = 1.0f; gCfg.cas = 1.25f; gCfg.sharpen = 1.50f;
+    gCfg.lumaDetail = 1.15f; gCfg.charDetail = 1.0f; gCfg.antiRing = 0.85f;
+    gCfg.letterbox = 0.08f; gCfg.split = 0.0f;
+    gCfg.envRefl = fmaxf(gCfg.envRefl, 0.45f);
+    gCfg.contact = fmaxf(gCfg.contact, 0.35f);
     self.panel.hidden = YES;
     self.button.hidden = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self.studioActive) __atomic_store_n(&gPhotoRequest, 1, __ATOMIC_RELEASE);
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        __atomic_store_n(&gPhotoRequest, 0, __ATOMIC_RELEASE);
         gCfg = before;
+        self.studioActive = NO;
+        self.panel.hidden = YES;
         self.button.hidden = NO;
-        self.panel.hidden = NO;
         [self refresh];
     });
 }
@@ -3569,6 +3736,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
 
 // mỗi giây: gắn menu vào cửa sổ game và đọc lại enb.ini nếu vừa được sửa bên ngoài
 - (void)tick {
+    if (self.studioActive) return;
     NSDate *date = iniDate();
     if (date && ![date isEqualToDate:self.seen]) {
         self.seen = date;
