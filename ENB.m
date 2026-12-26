@@ -1,3 +1,5 @@
+// ENB.m v50 Ultimate + DLSS 5 (giả lập bằng shader, không phải DLSS của NVIDIA): vũng nước, phản chiếu đường khô, đo sáng trung tâm,
+//   tông theo trời, bokeh xoáy, độ sáng từng màu, nét vùng giữa, bóng tiếp xúc mềm, 3 lớp DLSS 5; bỏ mờ chuyển động.
 // ENB.m v49: vệt đèn đêm, lấp lánh mặt đường, tia nắng mịn, ống kính góc rộng, bokeh lục giác; menu kính mờ mới.
 // ENB.m v48: ngày / đêm / trong nhà, bầu trời & chân trời, sương mặt đất, nắng xuyên lá, sơn xe phản chiếu, ánh sáng vòm 3 hướng.
 // ENB.m v47: bóng tiếp xúc, viền sáng ngược, ánh trời vùng tối, bokeh đèn, preset tối đa.
@@ -73,12 +75,13 @@ typedef struct {
     float fxaa, clarity, streak, fog, fogStart, contrast, gammaC, shadows, highlights, tealOrange, letterbox;
     float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
     float cas, hdr, halation, bleach, technicolor, skyBoost, sunGlow, agx;
-    float lookId, lookAmt, orton, gloss, golden, carRain, carAlways, carDebug, dropAmount, dropSize, dropSpeed, carLag, underglow, glowHue, wetRoad, lightning, motionBlur, detail, density, air, star;
+    float lookId, lookAmt, orton, gloss, golden, carRain, carAlways, carDebug, dropAmount, dropSize, dropSpeed, carLag, underglow, glowHue, wetRoad, lightning, detail, density, air, star;
     float lutAmt, localTone, splitShadow, shadowHue, splitHigh, highHue, skyColorSat, leafSat, redSat, tilt, nightBlue, colorPop, toon, split, speedFx, heat, vhs, lutDay, lutNight, contact, rim, skyAmb, bokehLight;
     float nightContrast, nightSat, intExposure, intAO, skyZenith, horizonGlow, horizonHeight, heightFog, heightFogTop, foliageSSS, envRefl;
     float nightTrails, roadSparkle, lensDistort, bokehHex;
+    float spotMeter, dryRoadRefl, weatherTint, swirlBokeh, skyLum, leafLum, warmLum, foveatedSharp, trailDecay, dlssFirefly, dlssMaterial, dlssGI, dlssTemporal, dlssSkin;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
-    uint32_t reversedZ, hasDepth;
+    uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
     float camProbe;    // chỉ CPU dùng: dò camera của game trong bộ đệm Metal, ghi ra log
 } ENBParams;
@@ -92,7 +95,8 @@ static ENBParams gCfg = {
     .vibrance = 0.08f, .temperature = 0.08f, .tealOrange = 0.1f, .levels = 0.5f, .vignette = 0.2f,
     .red = 0.0f, .green = 0.0f, .blue = 0.0f,
     .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
-    .mapL = 0.087f, .mapR = 0.207f, .mapT = 0.81f,
+    .mapL = 0.055f, .mapR = 0.195f, .mapT = 0.81f,
+    .trailDecay = 0.5f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
 static float gFov = 55.0f;
@@ -108,10 +112,11 @@ static NSString *shaderSource(void) {
         float fxaa; float clarity; float streak; float fog; float fogStart; float contrast; float gammaC; float shadows; float highlights; float tealOrange; float letterbox;
         float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
         float cas; float hdr; float halation; float bleach; float technicolor; float skyBoost; float sunGlow; float agx;
-        float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug; float dropAmount; float dropSize; float dropSpeed; float carLag; float underglow; float glowHue; float wetRoad; float lightning; float motionBlur; float detail; float density; float air; float star;
+        float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug; float dropAmount; float dropSize; float dropSpeed; float carLag; float underglow; float glowHue; float wetRoad; float lightning; float detail; float density; float air; float star;
         float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
+        float spotMeter; float dryRoadRefl; float weatherTint; float swirlBokeh; float skyLum; float leafLum; float warmLum; float foveatedSharp; float trailDecay; float dlssFirefly; float dlssMaterial; float dlssGI; float dlssTemporal; float dlssSkin;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
-        uint reversedZ; uint hasDepth;
+        uint reversedZ; uint hasDepth; uint historyOK;
     };
     constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
 
@@ -171,10 +176,9 @@ static NSString *shaderSource(void) {
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
 float mapFade(float2 uv, constant Params &p) {
-    // vùng bầu dục mờ dần quanh mini map: không có cạnh thẳng nên không lộ khung
-    float2 c = float2((p.mapL + p.mapR) * 0.5f, 0.93f);
-    float2 r = float2((p.mapR - p.mapL) * 0.5f, max(1.0f - p.mapT, 0.08f) * 0.75f);
-    return 1.0f - smoothstep(0.80f, 1.65f, length((uv - c) / r));
+    float cy = (p.mapT + 0.99f) * 0.5f;
+    float ry = max(0.99f - p.mapT, 0.08f) * 0.62f;
+    return 1.0f - smoothstep(0.85f, 1.45f, length((uv - float2((p.mapL + p.mapR) * 0.5f, cy)) / float2((p.mapR - p.mapL) * 0.5f, ry)));
 }
 
     float bayer4(uint2 g) {
@@ -182,12 +186,24 @@ float mapFade(float2 uv, constant Params &p) {
         return float(((a.x ^ a.y) * 2u + a.y) * 4u + (b.x ^ b.y) * 2u + b.y) / 16.0f;
     }
     // xoá phông kiểu ống kính: lấy mẫu hình đĩa, đốm sáng nổi thành bokeh
-    float3 discBlur(texture2d<float, access::sample> src, float2 uv, float2 rad, float lod) {
+    float3 discBlur(texture2d<float, access::sample> src, float2 uv, float2 rad, float lod, float swirl) {
         float3 sum = float3(0.0f); float ws = 0.0f;
+        // Petzval: càng xa tâm, đốm càng kéo dài theo vòng tròn và xoay nhẹ
+        float aspect = float(src.get_width()) / float(src.get_height());
+        float2 fromC = (uv - float2(0.5f)) * float2(aspect, 1.0f);
+        float dc = length(uv - float2(0.5f));
+        float k = swirl * smoothstep(0.08f, 0.6f, dc);
+        float2 radial = fromC / max(length(fromC), 1e-4f);
+        float2 tang = float2(-radial.y, radial.x);
         for (int i = 0; i < 14; ++i) {
             float r = sqrt((float(i) + 0.5f) / 14.0f);
             float a = float(i) * 2.39996f;
-            float3 s = src.sample(smp, uv + float2(cos(a), sin(a)) * rad * r, level(lod)).rgb;
+            float2 dv = float2(cos(a), sin(a));
+            if (k > 0.001f) {
+                a += k * dc * 1.6f;
+                dv = tang * (cos(a) * (1.0f + 0.9f * k)) + radial * (sin(a) * (1.0f - 0.65f * k));
+            }
+            float3 s = src.sample(smp, uv + dv * rad * r, level(lod)).rgb;
             float w = 1.0f + saturate(luma(s) - 0.65f) * 4.0f;
             sum += s * w; ws += w;
         }
@@ -232,7 +248,7 @@ float mapFade(float2 uv, constant Params &p) {
         uint bx = gid.x & 3u, by = gid.y & 3u;
         float bayer = float((((bx ^ by) & 1u) << 3) | ((by & 1u) << 2) | (((bx ^ by) & 2u)) | ((by & 2u) >> 1)) / 16.0f;
         float4 o = float4(0.0f);
-        if (p.hasDepth != 0u && (p.ao > 0.0f || p.gi > 0.0f)) o = occlusion(dep, src, uv, n * 6.2831853f, p.vpW / p.vpH, p);
+        if (p.hasDepth != 0u && (p.ao > 0.0f || p.gi > 0.0f || p.dlssGI > 0.001f)) o = occlusion(dep, src, uv, n * 6.2831853f, p.vpW / p.vpH, p);
         float acc = 0.0f;
         if (p.hasDepth != 0u && p.rays > 0.0f && p.sunK > 0.01f) {
             float2 toSun = float2(p.sunX, p.sunY) - uv;
@@ -262,7 +278,31 @@ float mapFade(float2 uv, constant Params &p) {
 
     // dữ liệu xe lấy từ ScriptHookV: 3 hàng đổi toạ độ camera -> toạ độ xe
     struct Box { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; };
-    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; Box box[16]; };
+    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; float4 wx; float4 wy; Box box[16]; };
+
+    // điểm W (toạ độ camera) có nằm trên thân xe không
+    bool onCarBody(float3 W, constant Car &car) {
+        int n = min(int(car.info.x), 16);
+        float4 P1 = float4(W, 1.0f);
+        for (int i = 0; i < n; ++i) {
+            float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
+            float3 lo = q3 - car.box[i].bmin.xyz, hi = car.box[i].bmax.xyz - q3;
+            if (min(lo.x, lo.y) > 0.0f && min(hi.x, min(hi.y, hi.z)) > 0.0f && lo.z > 0.14f) return true;
+        }
+        return false;
+    }
+    float hash21(float2 i) {
+        uint2 u = uint2(int2(i));
+        uint h = u.x * 1597334677u ^ u.y * 3812015801u;
+        h *= 1597334677u;
+        return float(h >> 8) * (1.0f / 16777216.0f);
+    }
+    float vnoise(float2 x) {
+        float2 i = floor(x), f = fract(x);
+        f = f * f * (3.0f - 2.0f * f);
+        return mix(mix(hash21(i), hash21(i + float2(1.0f, 0.0f)), f.x),
+                   mix(hash21(i + float2(0.0f, 1.0f)), hash21(i + float2(1.0f, 1.0f)), f.x), f.y);
+    }
 
     float3 posCar(depth2d<float, access::read> d, float2 uv, float aspect, constant Params &p, constant Car &car) {
         float z = rawDepth(d, uv, p);
@@ -280,6 +320,8 @@ float mapFade(float2 uv, constant Params &p) {
                     texture2d<float, access::sample> glowTex [[texture(5)]],
                     texture3d<float, access::sample> lutTex [[texture(6)]],
                     texture3d<float, access::sample> lutNightTex [[texture(7)]],
+                    texture2d<float, access::sample> histIn  [[texture(8)]],
+                    texture2d<float, access::write>  histOut [[texture(9)]],
                     constant Params &p                   [[buffer(0)]],
                     constant Car &car                    [[buffer(1)]],
                     uint2 gid                            [[thread_position_in_grid]])
@@ -319,6 +361,18 @@ float mapFade(float2 uv, constant Params &p) {
         float3 t2 = src.sample(smp, uv - float2(px.x, 0.0f), level(0.0f)).rgb;
         float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
         float l0 = luma(t0), l1 = luma(t1), l2 = luma(t2), l3 = luma(t3), lm0 = luma(m0);
+        float lmRaw = lm0;
+        // DLSS 5 (1): kìm điểm loé đơn lẻ TRƯỚC khi làm nét, để bước nét không khuếch đại lại
+        if (p.dlssFirefly > 0.001f) {
+            float over = lm0 - max(max(l0, l1), max(l2, l3));
+            float k = p.dlssFirefly * smoothstep(0.025f, 0.14f, over) * (1.0f - mapFade(uv, p));
+            if (k > 0.0f) {
+                float3 mean = (t0 + t1 + t2 + t3) * 0.25f;
+                c = mix(c, mean, k);
+                m0 = mix(m0, mean, k);
+                lm0 = luma(m0);
+            }
+        }
         float edgeR = max(lm0, max(max(l0, l1), max(l2, l3))) - min(lm0, min(min(l0, l1), min(l2, l3)));
         // khử răng cưa (FXAA gọn): chỉ làm mềm chỗ có mép gắt
         if (p.fxaa > 0.0f && edgeR > mix(0.06f, 0.02f, p.fxaa)) {
@@ -348,6 +402,57 @@ float mapFade(float2 uv, constant Params &p) {
         // làm nét: unsharp + CAS, bỏ qua nhiễu rất nhỏ và không cho vượt quá màu các điểm kề (hết chấm li ti)
         float3 lo = min(m0, min(min(t0, t1), min(t2, t3)));
         float3 hi = max(m0, max(max(t0, t1), max(t2, t3)));
+        // DLSS 5: ổn định theo thời gian. Lịch sử lưu trước bước làm nét / chỉnh màu nên so được với màu frame hiện tại
+        if (p.dlssTemporal > 0.001f) {
+            if (p.historyOK != 0u) {
+                float2 screen = (float2(gid) + 0.5f) * px;
+                float2 vel = float2(car.motion.x / aspect, car.motion.y);      // cảnh dời bao nhiêu từ khung trước
+                // lịch sử nằm theo toạ độ MÀN HÌNH, còn uv là toạ độ đã bẻ cong: dời từ screen và đổi vel theo độ giãn của ống kính.
+                // lensDistort = 0 thì screen == uv, tức là đúng bằng uv - vel.
+                float2 dc = screen - float2(0.5f);
+                float stretch = (1.0f + p.lensDistort * dot(dc, dc) * 2.0f) / (1.0f + max(p.lensDistort, 0.0f));
+                float2 prevUV = screen - vel / stretch;
+                if (all(prevUV >= float2(0.0f)) && all(prevUV <= float2(1.0f))) {
+                    float3 hist = histIn.sample(smp, prevUV, level(0.0f)).rgb;
+                    float lumaDiff = abs(luma(hist) - lm0);                     // đo TRƯỚC khi kẹp màu
+                    // đủ 9 điểm: chữ thập đã có + 4 góc chéo
+                    float3 nw = src.sample(smp, uv + float2(-px.x, -px.y), level(0.0f)).rgb;
+                    float3 ne = src.sample(smp, uv + float2( px.x, -px.y), level(0.0f)).rgb;
+                    float3 sw = src.sample(smp, uv + float2(-px.x,  px.y), level(0.0f)).rgb;
+                    float3 se = src.sample(smp, uv + float2( px.x,  px.y), level(0.0f)).rgb;
+                    float3 mean = (m0 + t0 + t1 + t2 + t3 + nw + ne + sw + se) / 9.0f;
+                    float3 sq = m0 * m0 + t0 * t0 + t1 * t1 + t2 * t2 + t3 * t3 + nw * nw + ne * ne + sw * sw + se * se;
+                    float3 sigma = sqrt(max(sq / 9.0f - mean * mean, float3(0.0f)));
+                    // hộp kẹp = chữ thập giao với (trung bình ± độ lệch của 9 điểm): không bao giờ rộng hơn hộp 5 điểm
+                    float3 boxLo = max(lo, mean - sigma);
+                    float3 boxHi = max(min(hi, mean + sigma), boxLo);
+                    hist = clamp(hist, boxLo, boxHi);
+                    float w = p.dlssTemporal * mix(0.80f, 0.35f, smoothstep(0.002f, 0.03f, length(vel)));
+                    if (car.cam.x < 0.01f) w *= 0.5f;                           // không có chuyển động camera: trộn nhẹ thôi
+                    w *= 1.0f - smoothstep(0.04f, 0.16f, lumaDiff);             // bị che / lộ đột ngột: bỏ lịch sử
+                    if (p.lensDistort != 0.0f) w *= 1.0f - lensEdge;            // 4 góc ống kính: trộn ít lại
+                    w *= 1.0f - mapFade(screen, p);
+                    float3 delta = (hist - c) * w;
+                    c += delta;
+                    m0 += delta;
+                    lm0 = luma(m0);
+                }
+            }
+            histOut.write(float4(saturate(c), 1.0f), gid);
+        }
+
+        // DLSS 5: nhận da người (YCbCr) ở cảnh gần và trung
+        float skin = 0.0f;
+        if (p.dlssSkin > 0.001f && p.hasDepth != 0u && !sky0) {
+            float y = dot(m0, float3(0.299f, 0.587f, 0.114f));
+            float cb = (m0.b - y) * 0.564f + 0.5f;
+            float cr = (m0.r - y) * 0.713f + 0.5f;
+            skin = smoothstep(0.30f, 0.35f, cb) * (1.0f - smoothstep(0.47f, 0.50f, cb))
+                 * smoothstep(0.525f, 0.55f, cr) * (1.0f - smoothstep(0.64f, 0.69f, cr))
+                 * smoothstep(0.10f, 0.22f, y) * smoothstep(0.0f, 0.04f, m0.r - m0.g)
+                 * (1.0f - smoothstep(15.0f, 30.0f, linDepth(z0, p)))
+                 * (1.0f - mapFade(uv, p)) * p.dlssSkin;
+        }
         float3 avg = (t0 + t1 + t2 + t3) * 0.25f;
         float boost = max(p.sharpen - 1.0f, 0.0f);
         float3 det = (m0 - avg) * p.sharpen * (0.6f + 0.25f * boost);
@@ -363,8 +468,10 @@ float mapFade(float2 uv, constant Params &p) {
         float alone = max(lm0 - max(max(l0, l1), max(l2, l3)), min(min(l0, l1), min(l2, l3)) - lm0);
         float speck = smoothstep(0.015f, 0.07f, alone);
         det *= 1.0f - 0.85f * speck;
+        if (p.foveatedSharp > 0.001f) det *= 1.0f - 0.8f * p.foveatedSharp * smoothstep(0.35f, 1.6f, dot(q, q));
         float3 room = (hi - lo) * (0.12f + 0.40f * push) + 0.006f + 0.015f * push;
         det *= 1.0f - 0.9f * p.fxaa * smoothstep(0.08f, 0.22f, edgeR);
+        det *= 1.0f - 0.75f * skin;
         c = clamp(c + det, min(lo, c) - room, max(hi, c) + room);
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
@@ -379,7 +486,27 @@ float mapFade(float2 uv, constant Params &p) {
                        + luma(src.sample(smp, uv + float2(o.x, -o.y), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(o.x, -o.y), level(0.0f)).rgb);
             float d = lm0 - wide * 0.25f;
             d *= (1.0f - speck) * smoothstep(0.008f, 0.028f, abs(d)) * (1.0f - smoothstep(0.08f, 0.28f, abs(d)));   // bỏ nhiễu và mép gắt
-            c += float3(d * p.detail * 0.8f * (1.0f - mapFade(uv, p)));
+            c += float3(d * p.detail * 0.8f * (1.0f - mapFade(uv, p)) * (1.0f - skin));
+        }
+
+        // DLSS 5 (2): bề mặt trơn thì sâu tương phản; bề mặt nhám thì lì và nổi khối
+        float matSmooth = 0.0f;
+        if (p.dlssMaterial > 0.001f && !sky0) {
+            float keep = p.dlssMaterial * (1.0f - mapFade(uv, p)) * (1.0f - skin);
+            matSmooth = 1.0f - smoothstep(0.025f, 0.07f, edgeR);
+            float rough = smoothstep(0.035f, 0.08f, edgeR) * (1.0f - smoothstep(0.16f, 0.30f, edgeR));
+            float local = luma(src.sample(smp, uv, level(max(2.0f + bias, 1.0f))).rgb);
+            c += float3(clamp((lm0 - local) * 0.45f, -0.05f, 0.05f) * matSmooth * keep);
+            c *= 1.0f - clamp((lm0 - local) * 1.4f, 0.0f, 0.18f) * rough * smoothstep(0.45f, 0.8f, lm0) * keep;   // giảm bóng gắt
+            c += float3(clamp((lm0 - (l0 + l1 + l2 + l3) * 0.25f) * 0.7f, -0.04f, 0.04f) * rough * keep);
+        }
+
+        // da: mịn lại và thêm lớp tán xạ ấm dưới da
+        if (skin > 0.001f) {
+            float3 softS = src.sample(smp, uv, level(1.3f)).rgb;
+            float edgeKeep = 1.0f - smoothstep(0.10f, 0.25f, edgeR);             // giữ nét mắt, môi, viền
+            c = mix(c, softS, 0.40f * skin * edgeKeep);
+            c += float3(0.045f, 0.016f, 0.004f) * (skin * (0.35f + luma(softS))) * (1.0f - saturate(c));
         }
 
         // hệ toạ độ camera; không có ScriptHookV thì tự dựng từ depth và coi camera nằm ngang
@@ -391,13 +518,14 @@ float mapFade(float2 uv, constant Params &p) {
 
         float3 beforeDepth = c;
         float coc = 0.0f;   // độ mờ của pixel, dùng cho bokeh
+        float aoOpen = 1.0f;   // độ thoáng từ AO, dùng cho DLSS GI
         if (p.hasDepth != 0u) {
             float z = z0;
             // xoá phông xa
             if (p.dof > 0.0f && !isSky(z, p)) {
                 float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
                 coc = max(coc, b);
-                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f)), saturate(b * 3.0f));
+                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f), p.swirlBokeh), saturate(b * 3.0f));
             }
             if (p.fog > 0.0f && !isSky(z, p)) {
                 float far = max(linDepth(z, p) - p.fogStart, 0.0f);
@@ -409,7 +537,7 @@ float mapFade(float2 uv, constant Params &p) {
                 float a = smoothstep(40.0f, 450.0f, linDepth(z, p)) * p.air;
                 c = mix(c, c * float3(0.84f, 0.90f, 0.98f) + float3(0.06f, 0.09f, 0.14f) * (1.0f - 0.8f * p.night), a);
             }
-            if (p.ao > 0.0f || p.gi > 0.0f) {
+            if (p.ao > 0.0f || p.gi > 0.0f || p.dlssGI > 0.001f) {
                 // trộn 4x4 ô (đúng một chu kỳ nhiễu), chỉ lấy ô cùng độ sâu để bóng không lem qua viền đầu
                 int2 ms = int2(aoTex.get_width(), aoTex.get_height());
                 int2 at = int2(uv * float2(ms));
@@ -425,20 +553,21 @@ float mapFade(float2 uv, constant Params &p) {
                 if (isSky(z, p)) o = float4(0.0f);
                 c *= 1.0f - p.ao * o.w * (1.0f - 0.6f * smoothstep(0.55f, 0.95f, luma(c)));
                 c += o.xyz * (c + 0.08f) * p.gi;
+                aoOpen = 1.0f - o.w;
             }
             // tự lấy nét: nét ở chỗ nhân vật / xe (giữa, hơi thấp), trước và sau đó mờ dần
             if (p.autofocus > 0.0f && !isSky(z, p)) {
                 float focus = linDepth(rawDepth(dep, float2(0.5f, 0.6f), p), p);
                 float b = smoothstep(0.35f, 2.5f, abs(linDepth(z, p) - focus) / (focus + 3.0f)) * p.autofocus;
                 coc = max(coc, b);
-                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f)), saturate(b * 3.0f));
+                if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f), p.swirlBokeh), saturate(b * 3.0f));
             }
         }
 
         // thu nhỏ (tilt-shift): mờ phần trên và dưới
         if (p.tilt > 0.0f) {
             float b = smoothstep(0.14f, 0.45f, abs(uv.y - 0.55f)) * p.tilt;
-            if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f)), saturate(b * 3.0f));
+            if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f), p.swirlBokeh), saturate(b * 3.0f));
         }
 
         // bokeh: đèn ở vùng mờ nở thành đốm tròn
@@ -464,13 +593,15 @@ float mapFade(float2 uv, constant Params &p) {
                 float2 stepUV = normalize(to + float2(0.0f, -1e-4f)) * float2(1.0f / aspect, 1.0f) * 0.004f;
                 float jit = fract(sin(dot(float2(gid), float2(12.9898f, 78.233f))) * 43758.5453f);
                 float shade = 0.0f;
+                float2 side = float2(-stepUV.y * aspect, stepUV.x / aspect);      // vuông góc với tia, đúng tỉ lệ màn hình
+                float cone = (bayer4(gid) - 0.47f) * 0.45f;
                 for (int i = 0; i < 8; ++i) {
-                    float2 at = uv + stepUV * (float(i) + 0.5f + jit);
+                    float2 at = uv + stepUV * (float(i) + 0.5f + jit) + side * (cone * float(i));
                     if (at.x < 0.0f || at.x > 1.0f || at.y < 0.0f || at.y > 1.0f) break;
                     float diff = L - linDepth(rawDepth(dep, at, p), p);   // dương: có vật che phía trước
-                    if (diff > 0.03f + L * 0.004f && diff < 0.6f) shade = max(shade, 1.0f - float(i) / 8.0f);
+                    if (diff > 0.03f + L * 0.004f && diff < 0.6f) shade = max(shade, (1.0f - float(i) / 8.0f) * (1.0f - 0.65f * smoothstep(0.06f, 0.6f, diff)));   // che càng cao càng mờ
                 }
-                c *= 1.0f - 0.45f * p.contact * shade * (1.0f - p.night) * (1.0f - smoothstep(30.0f, 60.0f, L));
+                c *= 1.0f - 0.55f * p.contact * shade * (1.0f - p.night) * (1.0f - smoothstep(30.0f, 60.0f, L));
             }
             // viền sáng: mép vật đứng trước nền xa được hắt sáng
             if (p.rim > 0.0f && L < 80.0f) {
@@ -483,7 +614,7 @@ float mapFade(float2 uv, constant Params &p) {
             }
         }
         // pháp tuyến từ depth, dùng chung cho phản chiếu và ánh sáng vòm
-        if (p.hasDepth != 0u && !sky0 && (p.envRefl > 0.0f || p.skyAmb > 0.0f || p.roadSparkle > 0.0f)) {
+        if (p.hasDepth != 0u && !sky0 && (p.envRefl > 0.0f || p.skyAmb > 0.0f || p.roadSparkle > 0.0f || p.dryRoadRefl > 0.001f || p.dlssMaterial > 0.001f || p.dlssGI > 0.001f)) {
             float L = linDepth(z0, p);
             float2 o = px * 2.0f;
             float Lr = linDepth(rawDepth(dep, uv + float2(o.x, 0.0f), p), p), Ll = linDepth(rawDepth(dep, uv - float2(o.x, 0.0f), p), p);
@@ -501,10 +632,23 @@ float mapFade(float2 uv, constant Params &p) {
             // hạt sáng li ti lấy từ chính vân mặt đường nên bám theo đường, không trôi
             if (p.roadSparkle > 0.0f && L < 30.0f) {
                 float flat1 = smoothstep(0.90f, 0.97f, dot(N, upW));
-                float speck = smoothstep(0.008f, 0.045f, lm0 - (l0 + l1 + l2 + l3) * 0.25f);
+                float speck = smoothstep(0.008f, 0.045f, lmRaw - (l0 + l1 + l2 + l3) * 0.25f);
                 float lamp = p.night * smoothstep(0.12f, 0.45f, luma(mip4));
                 float noon = (1.0f - p.night) * p.sunK * smoothstep(0.45f, 0.7f, luma(mip4));
                 c += float3(1.0f, 0.93f, 0.8f) * (flat1 * speck * saturate(lamp + noon) * p.roadSparkle * 0.6f * (1.0f - smoothstep(18.0f, 30.0f, L))) * (1.0f - saturate(c));
+            }
+            // DLSS 5 (3): màu ánh sáng hắt theo hướng mặt: ngửa lên nhận trời, úp xuống nhận mặt đường
+            if (p.dlssGI > 0.001f) {
+                float fadeGI = p.dlssGI * aoOpen * (1.0f - smoothstep(60.0f, 120.0f, L));
+                if (fadeGI > 0.001f) {
+                    float3 skyL = src.sample(smp, float2(0.5f, 0.06f), level(max(7.0f + bias, 1.0f))).rgb;
+                    float3 gndL = src.sample(smp, float2(0.5f, 0.88f), level(max(6.0f + bias, 1.0f))).rgb;
+                    float3 dirL = mix(gndL, skyL, smoothstep(-0.7f, 0.7f, dot(N, upW)));
+                    float dark = 1.0f - saturate(luma(c));
+                    c += mix(mip4, dirL, 0.65f) * (c + 0.06f) * (0.55f * fadeGI * dark * dark);
+                    c += (dirL - luma(dirL)) * (0.12f * fadeGI * dark);
+                    c = max(c, float3(0.0f));
+                }
             }
             if (p.skyAmb > 0.0f) {
                 float dark = 1.0f - smoothstep(0.05f, 0.45f, luma(c));
@@ -522,18 +666,32 @@ float mapFade(float2 uv, constant Params &p) {
                 float3 Rr = reflect(rd, N);
                 float upR = dot(Rr, upW);
                 if (fres > 0.01f && upR > -0.1f) {
-                    float onCar = 0.2f;
-                    int n = shv ? min(int(car.info.x), 16) : 0;
-                    for (int i = 0; i < n; ++i) {
-                        float4 P1 = float4(Pw, 1.0f);
-                        float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
-                        float3 lo = q3 - car.box[i].bmin.xyz, hi = car.box[i].bmax.xyz - q3;
-                        if (min(lo.x, lo.y) > 0.0f && min(hi.x, min(hi.y, hi.z)) > 0.0f && lo.z > 0.14f) { onCar = 1.0f; break; }
-                    }
+                    float onCar = (shv && onCarBody(Pw, car)) ? 1.0f : 0.2f;
                     float2 eu = float2(saturate(0.5f + Rr.x * 0.45f + (uv.x - 0.5f) * 0.4f), clamp(0.2f - upR * 0.18f, 0.03f, 0.35f));
                     float3 env = src.sample(smp, eu, level(max(3.0f + bias, 1.0f))).rgb;
                     float w = p.envRefl * fres * onCar * smoothstep(-0.1f, 0.2f, upR) * (1.0f - 0.6f * p.night);
                     c = mix(c, env, saturate(w * 0.75f));
+                }
+            }
+            if (p.dlssMaterial > 0.001f && matSmooth > 0.0f && L < 60.0f) {   // viền Fresnel cho sơn xe, kính, nước
+                float fres = pow(1.0f - saturate(dot(-rd, N)), 4.0f);
+                if (fres > 0.01f) {
+                    float3 env = src.sample(smp, float2(uv.x, 0.12f), level(max(4.0f + bias, 1.0f))).rgb;
+                    c += env * (fres * matSmooth * p.dlssMaterial * 0.22f * (1.0f - 0.6f * p.night)) * (1.0f - saturate(c));
+                }
+            }
+            // đường khô: nhìn càng là là mặt đường càng phản mờ trời / đèn phố
+            if (p.dryRoadRefl > 0.001f && L < 60.0f) {
+                float flatD = smoothstep(0.90f, 0.97f, dot(N, upW));
+                float fres = pow(1.0f - saturate(-dot(rd, upW)), 5.0f);
+                float dry = 1.0f - saturate(car.up.w * p.wetRoad * 1.6f);       // đã ướt thì nhường cho đường ướt
+                float w = p.dryRoadRefl * flatD * fres * dry * (1.0f - smoothstep(40.0f, 60.0f, L));
+                if (w > 0.002f && !(shv && onCarBody(Pw, car))) {
+                    float3 Rr = reflect(rd, upW);
+                    float2 eu = float2(uv.x, 0.3f);
+                    if (Rr.z < -0.05f) eu = clamp(float2(Rr.x / (-Rr.z * tanF * aspect), -Rr.y / (-Rr.z * tanF)) * 0.5f + 0.5f, float2(0.0f), float2(1.0f));
+                    float3 env = src.sample(smp, eu, level(max(4.0f + bias, 1.0f))).rgb;
+                    c = mix(c, env, saturate(w * 0.7f));
                 }
             }
         }
@@ -653,41 +811,29 @@ float mapFade(float2 uv, constant Params &p) {
             c += float3(1.0f, 0.78f, 0.52f) * (g * 0.3f * p.sunGlow * p.sunK) * (1.0f - saturate(c));
         }
 
-        // mờ chuyển động: theo hướng xoay camera, thêm mờ toả ra khi lao nhanh
-        if (p.motionBlur > 0.0f && (p.hasDepth == 0u || sky0 || linDepth(z0, p) > 4.0f)) {
-            float2 v = float2(car.motion.x / aspect, car.motion.y) * 0.7f
-                     + (uv - float2(0.5f)) * (saturate((car.motion.z - 18.0f) / 40.0f) * 0.035f);
-            v *= p.motionBlur;
-            float len = length(v);
-            if (len > 0.0015f) {
-                v *= min(len, 0.04f) / len;
-                float3 sum = float3(0.0f);
-                for (int i = 0; i < 6; ++i) sum += src.sample(smp, uv + v * ((float(i) + 0.5f) / 6.0f - 0.5f), level(0.0f)).rgb;
-                c = mix(c, sum / 6.0f, smoothstep(0.0015f, 0.005f, len) * (1.0f - mapFade(uv, p)));
-            }
-        }
-
-        // đường ướt: mặt nằm ngang phản chiếu cảnh phía trên (dò tia trên màn hình)
-        if (p.wetRoad > 0.0f && car.up.w > 0.01f && p.hasDepth != 0u && !sky0) {
+        // đường ướt: vũng nước đọng (phản chiếu nét) và viền ẩm (phản chiếu mờ), bám theo toạ độ thế giới
+        if (p.wetRoad > 0.001f && car.up.w > 0.01f && p.hasDepth != 0u && !sky0) {
             float3 W = P0;
             float3 up = car.up.xyz;
-            if (-W.z > 1.0f && -W.z < 45.0f) {
+            float keep = 1.0f - mapFade(uv, p);
+            if (-W.z > 1.0f && -W.z < 45.0f && keep > 0.0f) {
                 float3 nx = posCar(dep, uv + float2(px.x * 4.0f, 0.0f), aspect, p, car) - W;
                 float3 ny = posCar(dep, uv - float2(0.0f, px.y * 4.0f), aspect, p, car) - W;
                 float flat1 = smoothstep(0.90f, 0.97f, dot(normalize(cross(nx, ny)), up));
-                int n = min(int(car.info.x), 16);
-                for (int i = 0; i < n && flat1 > 0.0f; ++i) {              // không tính trên thân xe
-                    float4 P1 = float4(W, 1.0f);
-                    float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
-                    float3 lo = q3 - car.box[i].bmin.xyz, hi = car.box[i].bmax.xyz - q3;
-                    if (min(lo.x, lo.y) > 0.0f && min(hi.x, min(hi.y, hi.z)) > 0.0f && lo.z > 0.14f) flat1 = 0.0f;
-                }
+                if (flat1 > 0.0f && onCarBody(W, car)) flat1 = 0.0f;
                 if (flat1 > 0.0f) {
+                    float2 ground = float2(dot(car.wx.xyz, W) + car.wx.w, dot(car.wy.xyz, W) + car.wy.w);
+                    float n = vnoise(ground * 0.23f) * 0.68f + vnoise(ground * 0.81f + float2(17.3f, 5.1f)) * 0.32f;
+                    float thr = mix(0.76f, 0.54f, saturate(car.up.w));           // mưa lâu thì vũng loang rộng ra
+                    float pud = smoothstep(thr, thr + 0.06f, n);
+                    float damp = smoothstep(thr - 0.20f, thr, n);
+                    float wet = flat1 * keep * saturate(car.up.w * p.wetRoad * 1.7f) * (1.0f - smoothstep(35.0f, 45.0f, -W.z));
+
                     float3 V = normalize(W);
                     float3 Rr = reflect(V, up);
                     float t = 0.15f + 0.02f * length(W);
-                    float3 refl = float3(0.0f);
-                    float got = 0.0f;
+                    float prevT = 0.0f;
+                    float2 hit = float2(-1.0f);
                     for (int i = 0; i < 20; ++i) {
                         float3 S = W + Rr * t;
                         if (S.z > -0.2f) break;
@@ -695,15 +841,40 @@ float mapFade(float2 uv, constant Params &p) {
                         if (su.x < 0.0f || su.x > 1.0f || su.y < 0.0f || su.y > 1.0f) break;
                         if (!isSky(rawDepth(dep, su, p), p)) {
                             float gap = -S.z + posCar(dep, su, aspect, p, car).z;   // >0: tia đã chui ra sau vật
-                            if (gap > 0.0f && gap < 0.3f + t * 0.25f) { refl = src.sample(smp, su, level(1.0f)).rgb; got = 1.0f; break; }
+                            if (gap > 0.0f && gap < 0.3f + t * 0.25f) {
+                                hit = su;
+                                if (pud > 0.01f) {                                   // chia đôi vài lần cho hình trong vũng được nét
+                                    float a = prevT, b = t;
+                                    for (int j = 0; j < 4; ++j) {
+                                        float m = (a + b) * 0.5f;
+                                        float3 M = W + Rr * m;
+                                        float2 mu = float2(M.x / (-M.z * car.cam.x * aspect), -M.y / (-M.z * car.cam.x)) * 0.5f + 0.5f;
+                                        if (-M.z + posCar(dep, mu, aspect, p, car).z > 0.0f) { b = m; hit = mu; } else a = m;
+                                    }
+                                }
+                                break;
+                            }
                         }
+                        prevT = t;
                         t *= 1.25f;
                     }
-                    if (got < 0.5f) refl = src.sample(smp, float2(uv.x, 0.08f), level(max(5.0f + bias, 1.0f))).rgb;   // không trúng gì thì phản trời
-                    float fres = 0.08f + 0.6f * pow(1.0f - saturate(-dot(V, up)), 3.0f);
-                    float w = flat1 * car.up.w * p.wetRoad * (1.0f - mapFade(uv, p));
-                    c *= 1.0f - 0.22f * w;
-                    c = mix(c, refl, saturate(fres * w));
+                    if (hit.x < 0.0f) {          // không trúng vật: lấy trời đúng theo hướng phản xạ
+                        hit = float2(uv.x, 0.08f);
+                        if (Rr.z < -0.05f) {
+                            float2 far = float2(Rr.x / (-Rr.z * car.cam.x * aspect), -Rr.y / (-Rr.z * car.cam.x)) * 0.5f + 0.5f;
+                            if (far.x >= 0.0f && far.x <= 1.0f && far.y >= 0.0f && far.y <= 1.0f && isSky(rawDepth(dep, far, p), p)) hit = far;
+                        }
+                    }
+                    float3 soft = src.sample(smp, hit, level(max(3.5f + bias, 1.0f))).rgb;
+                    float3 refl = soft;
+                    if (pud > 0.0f) refl = mix(soft, src.sample(smp, hit, level(0.0f)).rgb, pud);
+
+                    float graze = pow(1.0f - saturate(-dot(V, up)), 3.0f);
+                    float fres = mix(0.04f + 0.35f * graze, 0.16f + 0.74f * graze, pud);
+                    c *= mix(1.0f, mix(mix(1.0f, 0.86f, damp), 0.62f, pud), wet);   // ẩm hơi sẫm, lòng vũng sẫm hẳn
+                    c = mix(c, refl, saturate(fres * wet * max(damp, pud)));
+                    float grain = smoothstep(0.006f, 0.040f, lmRaw - (l0 + l1 + l2 + l3) * 0.25f);
+                    c += (soft * 0.6f + 0.12f) * (grain * damp * (1.0f - pud) * wet * 0.5f) * (1.0f - saturate(c));
                 }
             }
         }
@@ -765,7 +936,22 @@ float mapFade(float2 uv, constant Params &p) {
             }
         }
 
-        c *= p.exposure * p.autoExp;
+        if (p.spotMeter > 0.001f && p.autoExp > 1.0f)     // nâng sáng nhưng giữ lại chỗ đã chói
+            c *= p.exposure * mix(p.autoExp, 1.0f, smoothstep(0.65f, 1.0f, luma(c)));
+        else c *= p.exposure * p.autoExp;
+
+        // tông theo bầu trời: âm u / mưa ngả lạnh, trời nắng ngả ấm
+        if (p.weatherTint > 0.001f) {
+            float3 skyC = src.sample(smp, float2(0.5f, 0.08f), level(max(7.0f + bias, 1.0f))).rgb;
+            float sl = luma(skyC);
+            float chroma = max(skyC.r, max(skyC.g, skyC.b)) - min(skyC.r, min(skyC.g, skyC.b));
+            float grey = 1.0f - smoothstep(0.05f, 0.18f, chroma);
+            float cool = max(grey * (1.0f - smoothstep(0.60f, 0.85f, sl)), saturate(car.rain.z));
+            float warm = (1.0f - cool) * smoothstep(0.35f, 0.70f, sl);
+            float3 tint = mix(float3(1.0f), float3(0.94f, 0.99f, 1.05f), cool);
+            tint = mix(tint, float3(1.045f, 1.01f, 0.95f), warm);
+            c *= mix(float3(1.0f), tint, p.weatherTint * (1.0f - p.night));
+        }
 
         // tone điện ảnh (đường cong ACES), pha theo filmic
         if (p.filmic > 0.0f) {
@@ -776,13 +962,14 @@ float mapFade(float2 uv, constant Params &p) {
         }
 
         // tone AgX rút gọn: vùng cháy sáng chuyển màu mượt
-        if (p.agx > 0.0f) {
+        float agxAmt = max(p.agx, 0.3f * p.dlssGI);   // ánh sáng nảy của DLSS 5 cần vai cong mềm
+        if (agxAmt > 0.0f) {
             float3 al = pow(max(c, float3(1e-4f)), float3(2.2f));
             float3 x = saturate((log2(al) + 12.47f) / 16.5f);
             float3 x2 = x * x;
             float3 x4 = x2 * x2;
             float3 ag = 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
-            c = mix(c, saturate(ag), p.agx);
+            c = mix(c, saturate(ag), agxAmt);
         }
         // HDR: nâng chỗ tối, ghìm chỗ sáng theo vùng xung quanh
         if (p.hdr > 0.0f) {
@@ -833,6 +1020,14 @@ float mapFade(float2 uv, constant Params &p) {
             float k = p.skyColorSat * blueW + p.leafSat * greenW + p.redSat * redW;
             c = saturate(mix(float3(y), c, max(1.0f + k, 0.0f)));
         }
+        // độ sáng riêng: trời / lá / màu ấm
+        if (abs(p.skyLum) > 0.001f || abs(p.leafLum) > 0.001f || abs(p.warmLum) > 0.001f) {
+            float skyW = p.hasDepth != 0u ? (sky0 ? 1.0f : 0.0f) : saturate((c.b - max(c.r, c.g * 0.85f)) * 5.0f);
+            float leafW = saturate((c.g - max(c.r * 0.92f, c.b)) * 7.0f);
+            float warmW = saturate((c.r - c.b) * 4.0f) * saturate((c.r - c.g * 0.95f) * 8.0f) * (1.0f - skyW);
+            float k = dot(float3(p.skyLum, p.leafLum, p.warmLum), float3(skyW, leafW, warmW));
+            c = saturate(c * max(1.0f + 0.35f * k * (1.0f - mapFade(uv, p)), 0.0f));
+        }
         // tách tông: màu riêng cho vùng tối và vùng sáng
         if (p.splitShadow > 0.0f || p.splitHigh > 0.0f) {
             float y = luma(saturate(c));
@@ -865,11 +1060,11 @@ float mapFade(float2 uv, constant Params &p) {
             float2 dir = car.motion.xy + (uv - 0.5f) * min(car.motion.z * 0.0025f, 0.08f);
             float len = length(dir);
             if (len > 0.002f) {
-                dir *= min(len, 0.05f) / len * p.nightTrails;
+                dir *= min(len, 0.05f) / len * p.nightTrails * (0.4f + 1.2f * p.trailDecay);
                 float3 trail = float3(0.0f);
                 for (int i = 1; i <= 5; ++i) {
                     float3 s = src.sample(smp, uv - dir * (float(i) / 5.0f), level(max(1.0f + bias, 0.0f))).rgb;
-                    trail = max(trail, s * smoothstep(0.78f, 0.92f, luma(s)) * (1.0f - float(i) / 6.0f));
+                    trail = max(trail, s * smoothstep(0.78f, 0.92f, luma(s)) * max(1.0f - float(i) / 6.0f * (1.5f - p.trailDecay), 0.0f));
                 }
                 c += trail * (smoothstep(0.25f, 0.5f, p.night) * (1.0f - mapFade(uv, p))) * (1.0f - saturate(c));
             }
@@ -955,6 +1150,8 @@ float mapFade(float2 uv, constant Params &p) {
             if (!isSky(zr, p) && linDepth(zr, p) < 15.0f) roof = 1.0f;
         }
         out[2u * 96u * 54u + gid.y * 96u + gid.x] = roof;
+        float2 m = (uv - float2(0.5f, 0.55f)) * float2(float(src.get_width()) / float(src.get_height()), 1.0f);
+        out[3u * 96u * 54u + gid.y * 96u + gid.x] = exp(-dot(m, m) / 0.09f);   // trọng số đo sáng trung tâm
     }
     )];
 }
@@ -969,6 +1166,8 @@ typedef struct {
 static id<MTLDevice>               gDev;
 static id<MTLComputePipelineState> gPSO, gProbe, gAOPSO;
 static id<MTLTexture>              gAO, gRays, gGlow;
+static id<MTLTexture>              gHistoryTex[2], gHistoryOff[2];   // lịch sử khung trước (đọc 1, ghi 1); Off: 1x1 khi tắt
+static uint32_t                    gHistoryFrame;
 static volatile BOOL               gHasDepth, gWorking;
 static volatile int                gDepthFmt;   // 260 = có stencil, 252 / 250 = không
 static id<MTLBuffer>               gProbeBuf[3];
@@ -1008,7 +1207,7 @@ static float clampf(float v, float lo, float hi) { return fmaxf(lo, fminf(hi, v)
 // ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
 #define ENB_MAX_CARS 16
 typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4]; } ENBBox;
-typedef struct { float cam[4], info[4], rain[4], up[4], motion[4]; ENBBox box[ENB_MAX_CARS]; } ENBCar;
+typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; } ENBCar;
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } V3;
 
 static os_unfair_lock gCarLock = OS_UNFAIR_LOCK_INIT;
@@ -1045,7 +1244,8 @@ static void carScript(void) {
         CFTimeInterval now = CACurrentMediaTime();
         float dt = (float)(now - last); last = now; gShvAt = now;
         ENBCar out = {0};
-        if (gCfg.carRain > 0 || gCfg.underglow > 0 || gCfg.wetRoad > 0 || gCfg.lightning > 0 || gCfg.motionBlur > 0 || gCfg.speedFx > 0
+        if (gCfg.carRain > 0 || gCfg.underglow > 0 || gCfg.wetRoad > 0 || gCfg.lightning > 0 || gCfg.speedFx > 0
+            || gCfg.dryRoadRefl > 0 || gCfg.weatherTint > 0 || gCfg.dlssTemporal > 0
             || gCfg.envRefl > 0 || gCfg.heightFog > 0 || gCfg.skyZenith > 0 || gCfg.horizonGlow > 0 || gCfg.skyAmb > 0
             || gCfg.nightTrails > 0 || gCfg.roadSparkle > 0) {
             float rain = gCfg.carAlways > 0.2f ? 1.0f : clampf(asF(*N0(0x96695E368AD855F3ULL)) * 1.6f, 0, 1);
@@ -1073,10 +1273,13 @@ static void carScript(void) {
 
             { const float ref[12] = { cx, cy, cz, R[0], R[1], R[2], U[0], U[1], U[2], F[0], F[1], F[2] };
               memcpy(gCamRef, ref, sizeof(ref)); gCamRefOK = YES; }
+            // toạ độ camera -> mặt đất thế giới, để vũng nước đứng yên khi xe chạy / xoay cam
+            out.wx[0] = R[0]; out.wx[1] = U[0]; out.wx[2] = -F[0]; out.wx[3] = cx;
+            out.wy[0] = R[1]; out.wy[1] = U[1]; out.wy[2] = -F[1]; out.wy[3] = cy;
 
             // lấy mọi xe game đang có, giữ 16 xe gần camera nhất trong tầm nhìn
             static int all[512];
-            int total = ((wet > 0.01f && gCfg.wetRoad > 0) || gCfg.underglow > 0 || gCfg.envRefl > 0) ? shvAllCars(all, 512) : 0;
+            int total = ((wet > 0.01f && gCfg.wetRoad > 0) || gCfg.underglow > 0 || gCfg.envRefl > 0 || gCfg.dryRoadRefl > 0) ? shvAllCars(all, 512) : 0;
             int near[ENB_MAX_CARS]; float dist[ENB_MAX_CARS]; int count = 0;
             for (int k = 0; k < total && k < 512; k++) {
                 v = NV(0x3FEF770D40960D5AULL, (uint32_t)all[k], 1);
@@ -1203,6 +1406,21 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n == 27) {   // DLSS 5 Neural (mặc định)
+        applyPreset(6);
+        gCfg.dlssFirefly = 0.75f; gCfg.dlssMaterial = 0.70f; gCfg.dlssGI = 0.65f; gCfg.agx = 0.45f; gCfg.localTone = 0.25f;
+        gCfg.spotMeter = 0.60f; gCfg.ao = 0.48f; gCfg.gi = 0.20f; gCfg.contact = 0.55f; gCfg.envRefl = 0.55f;
+        gCfg.dryRoadRefl = 0.32f; gCfg.wetRoad = 0.55f; gCfg.foliageSSS = 0.65f; gCfg.sharpen = 1.15f; gCfg.cas = 0.55f;
+        gCfg.foveatedSharp = 0.50f; gCfg.dlssTemporal = 0.60f; gCfg.dlssSkin = 0.55f; gCfg.fxaa = 0.35f; gCfg.saturation = 1.00f; gCfg.vibrance = 0.16f;
+        return;
+    }
+    if (n == 26) {   // Đời thực (Photoreal): trung tính như máy ảnh
+        applyPreset(6);
+        gCfg.agx = 0.48f; gCfg.localTone = 0.28f; gCfg.spotMeter = 0.65f; gCfg.weatherTint = 0.45f; gCfg.dryRoadRefl = 0.38f;
+        gCfg.envRefl = 0.48f; gCfg.foliageSSS = 0.70f; gCfg.skyAmb = 0.38f; gCfg.contact = 0.55f; gCfg.ao = 0.48f;
+        gCfg.temperature = 0.0f; gCfg.tealOrange = 0.0f;
+        return;
+    }
     if (n == 42) {   // tối đa: nền NVE, bật thêm các lớp ánh sáng
         applyPreset(41); gCfg.contact = 0.6f; gCfg.rim = 0.35f; gCfg.skyAmb = 0.4f; gCfg.bokehLight = 0.5f; gCfg.autofocus = 0.25f;
         gCfg.localTone = 0.3f; gCfg.detail = 0.4f; gCfg.ao = 0.5f; gCfg.gi = 0.15f;
@@ -1394,7 +1612,20 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"glowhue"]) gCfg.glowHue = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"wetroad"]) gCfg.wetRoad = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"lightning"]) gCfg.lightning = clampf(v, 0.0f, 1.0f);
-        else if ([k isEqualToString:@"motionblur"]) gCfg.motionBlur = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"spotmeter"]) gCfg.spotMeter = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dryroadrefl"]) gCfg.dryRoadRefl = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"weathertint"]) gCfg.weatherTint = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"swirlbokeh"]) gCfg.swirlBokeh = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"skylum"]) gCfg.skyLum = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"leaflum"]) gCfg.leafLum = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"warmlum"]) gCfg.warmLum = clampf(v, -1.0f, 1.0f);
+        else if ([k isEqualToString:@"foveatedsharp"]) gCfg.foveatedSharp = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"traildecay"]) gCfg.trailDecay = clampf(v, 0.1f, 1.0f);
+        else if ([k isEqualToString:@"dlssfirefly"]) gCfg.dlssFirefly = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dlssmaterial"]) gCfg.dlssMaterial = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dlssgi"]) gCfg.dlssGI = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dlsstemporal"]) gCfg.dlssTemporal = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dlssskin"]) gCfg.dlssSkin = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"detail"]) gCfg.detail = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"density"]) gCfg.density = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"air"]) gCfg.air = clampf(v, 0.0f, 1.0f);
@@ -1751,7 +1982,11 @@ static void probeConsume(uint32_t idx) {
         w += s; x += s * u; y += s * v; xx += s * u * u; yy += s * v * v;
     }
     lum /= n;
-    float target = fmaxf(0.85f, fminf(1.18f, 0.42f / (float)(lum + 0.02)));
+    double cl = 0, cw = 0;
+    for (int i = 0; i < n; i++) { cl += d[i] * d[3 * n + i]; cw += d[3 * n + i]; }
+    float spot = gCfg.spotMeter;
+    double meter = cw > 0 ? lum + (cl / cw - lum) * spot : lum;
+    float target = fmaxf(0.85f - 0.10f * spot, fminf(1.18f + 0.27f * spot, 0.42f / (float)(meter + 0.02)));
     gExp += (target - gExp) * 0.03f;               // mắt thích nghi từ từ
     float dark = fmaxf(0, fminf(1, (0.30f - (float)lum) / 0.18f));
     gNight += (dark - gNight) * 0.03f;             // trời tối dần thì tăng các thông số ban đêm
@@ -1831,9 +2066,28 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.saturation *= 1 + (p.nightSat - 1) * outNight;
     p.exposure *= 1 + (p.intExposure - 1) * inside;
     p.ao = fminf(p.ao * (1 + (p.intAO - 1) * inside), 1);
-    p.autoExp = 1.0f + (gExp - 1.0f) * p.adapt;
+    p.autoExp = 1.0f + (gExp - 1.0f) * fmaxf(p.adapt, 0.7f * p.spotMeter);
+    p.weatherTint *= 1.0f - inside;       // trong hầm không có trời để lấy tông
     gWorking = YES; gHasDepth = depth != nil;
     gDepthFmt = depth ? (int)depth.pixelFormat : 0;
+
+    // hai texture lịch sử luân phiên; tắt thì trả lại bộ nhớ
+    id<MTLTexture> histIn = gHistoryOff[0], histOut = gHistoryOff[1];
+    p.historyOK = 0;
+    if (p.dlssTemporal > 0.001f) {
+        if (!gHistoryTex[0] || gHistoryTex[0].width != color.width || gHistoryTex[0].height != color.height) {
+            for (int k = 0; k < 2; k++)
+                gHistoryTex[k] = makeTex(MTLPixelFormatRGB10A2Unorm, color.width, color.height,
+                                         MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
+            gHistoryFrame = 0;
+        }
+        if (gHistoryTex[0] && gHistoryTex[1]) {
+            histIn = gHistoryTex[(gFrame + 1) & 1];
+            histOut = gHistoryTex[gFrame & 1];
+            p.historyOK = gHistoryFrame != 0 && gHistoryFrame == gFrame - 1;
+            gHistoryFrame = gFrame;
+        } else p.dlssTemporal = 0;
+    } else { gHistoryTex[0] = nil; gHistoryTex[1] = nil; gHistoryFrame = 0; }
 
     uint32_t idx = gFrame % 3;
     id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
@@ -1853,7 +2107,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         gGlow = makeTex(MTLPixelFormatRGBA16Float, hw, hh, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
     }
     if (!gAO || !gRays || !gGlow) return;
-    if (p.bloom > 0.0f || p.golden > 0.0f || p.lensDirt > 0.0f || (depth && (p.ao > 0.0f || p.gi > 0.0f || (p.rays > 0.0f && p.sunK > 0.01f)))) {
+    if (p.bloom > 0.0f || p.golden > 0.0f || p.lensDirt > 0.0f || (depth && (p.ao > 0.0f || p.gi > 0.0f || p.dlssGI > 0.001f || (p.rays > 0.0f && p.sunK > 0.01f)))) {
         id<MTLComputeCommandEncoder> ae = [cb computeCommandEncoder];
         [ae setComputePipelineState:gAOPSO];
         [ae setTexture:gScratch atIndex:0];
@@ -1878,6 +2132,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     @synchronized (gDev) { lut = gLut; lutDark = gLutNight; }
     [ce setTexture:lut atIndex:6];
     [ce setTexture:lutDark atIndex:7];
+    [ce setTexture:histIn atIndex:8];
+    [ce setTexture:histOut atIndex:9];
     p.lutDay = gLutOK; p.lutNight = gLutNightOK;
     if (!gLutOK && !gLutNightOK) p.lutAmt = 0;
     [ce setBytes:&p length:sizeof(p) atIndex:0];
@@ -1941,13 +2197,15 @@ static void install(void) {
     if (af) gAOPSO = [gDev newComputePipelineStateWithFunction:af error:&err];
     if (!gPSO || !gProbe || !gAOPSO) { ENBLog(@"lỗi shader: %@", err); return; }
     for (int i = 0; i < 3; i++)
-        gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 3 * sizeof(float) options:MTLResourceStorageModeShared];
+        gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 4 * sizeof(float) options:MTLResourceStorageModeShared];
     gNoDepth = makeTex(MTLPixelFormatDepth32Float, 1, 1, MTLTextureUsageShaderRead, NO);   // dùng khi chưa có depth (menu)
+    for (int k = 0; k < 2; k++)
+        gHistoryOff[k] = makeTex(MTLPixelFormatRGB10A2Unorm, 1, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
     setupLut();
     gDefault = gCfg;
     if (iniDate()) reloadConfig();
     else if ([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]) applyText([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]);
-    else applyPreset(25);   // chưa có enb.ini thì vào sẵn bộ Siêu nét
+    else applyPreset(27);   // chưa có enb.ini thì vào sẵn bộ DLSS 5 Neural
     id<MTLCommandBuffer> cb = [[gDev newCommandQueue] commandBuffer];
     Class k = object_getClass(cb);
     swizzle(k, @selector(renderCommandEncoderWithDescriptor:), (IMP)h_rce, (IMP *)&o_rce);
@@ -1968,6 +2226,20 @@ static void install(void) {
 typedef struct { const char *key, *title; size_t off; float lo, hi; int cat; } MenuItem;
 #define ITEM(k, t, f, lo, hi, c) { k, t, offsetof(ENBParams, f), lo, hi, c }
 static const MenuItem kItems[] = {
+    ITEM("dlssfirefly", "DLSS 5: khử loé li ti", dlssFirefly, 0, 1, 0),
+    ITEM("dlssmaterial", "DLSS 5: vật liệu", dlssMaterial, 0, 1, 2),
+    ITEM("dlssgi", "DLSS 5: ánh sáng nảy", dlssGI, 0, 1, 2),
+    ITEM("dlsstemporal", "DLSS 5: ổn định thời gian", dlssTemporal, 0, 1, 0),
+    ITEM("dlssskin", "DLSS 5: da và vải", dlssSkin, 0, 1, 0),
+    ITEM("spotmeter", "Đo sáng trung tâm", spotMeter, 0, 1, 2),
+    ITEM("dryroadrefl", "Đường khô phản chiếu", dryRoadRefl, 0, 1, 2),
+    ITEM("weathertint", "Tông theo thời tiết", weatherTint, 0, 1, 1),
+    ITEM("swirlbokeh", "Bokeh xoáy Petzval", swirlBokeh, 0, 1, 3),
+    ITEM("skylum", "Sáng: bầu trời", skyLum, -1, 1, 1),
+    ITEM("leaflum", "Sáng: lá cây", leafLum, -1, 1, 1),
+    ITEM("warmlum", "Sáng: màu ấm", warmLum, -1, 1, 1),
+    ITEM("foveatedsharp", "Nét vùng giữa", foveatedSharp, 0, 1, 0),
+    ITEM("traildecay", "Độ dài vệt đèn", trailDecay, 0.1f, 1, 3),
     ITEM("localtone", "HDR cục bộ", localTone, 0, 1, 2),
     ITEM("splitshadow", "Tông vùng tối", splitShadow, 0, 1, 1),
     ITEM("shadowhue", "Màu vùng tối", shadowHue, 0, 1, 1),
@@ -2043,7 +2315,6 @@ static const MenuItem kItems[] = {
     ITEM("glowhue", "Đèn gầm: màu (hết cỡ = 7 màu)", glowHue, 0, 1, 3),
     ITEM("wetroad", "Đường ướt phản chiếu", wetRoad, 0, 1, 3),
     ITEM("lightning", "Sấm chớp", lightning, 0, 1, 3),
-    ITEM("motionblur", "Mờ chuyển động", motionBlur, 0, 1.5f, 3),
     ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
 };
 #define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
@@ -2424,20 +2695,21 @@ static NSString *convertFX(NSString *text, int *count) {
 
     // ----- các tab thông số -----
     static const struct { int tab; const char *head, *keys; } groups[] = {
-        {1, "Tông chính", "saturation vibrance temperature tealorange red green blue"},
-        {1, "Màu từng vùng", "skycolorsat leafsat redsat nightsat colorpop density"},
+        {1, "Tông chính", "saturation vibrance temperature tealorange weathertint red green blue"},
+        {1, "Màu từng vùng", "skycolorsat leafsat redsat skylum leaflum warmlum nightsat colorpop density"},
         {1, "Tách tông", "splitshadow shadowhue splithigh highhue"},
         {1, "Phim và LUT", "lut lookamt filmic agx bleach technicolor levels"},
-        {2, "Phơi sáng", "exposure adapt contrast gamma shadows highlights hdr localtone"},
-        {2, "Ngày / đêm / trong nhà", "nightbright nightbloom nightcontrast nightblue nighttrails intexposure intao"},
+        {2, "Phơi sáng", "exposure adapt spotmeter contrast gamma shadows highlights hdr localtone"},
+        {2, "Ngày / đêm / trong nhà", "nightbright nightbloom nightcontrast nightblue nighttrails traildecay intexposure intao"},
         {2, "Bóng và ánh sáng hắt", "ao aoradius gi contact skyamb rim"},
         {2, "Nắng và đèn", "rays sunglow golden foliagesss bloom halation orton flare streak star"},
-        {2, "Bề mặt", "envrefl gloss roadsparkle wetroad"},
+        {2, "Bề mặt", "envrefl gloss roadsparkle wetroad dryroadrefl"},
         {2, "Bầu trời và sương", "skyboost skyzenith horizonglow horizonheight fog fogstart heightfog heightfogtop air dehaze"},
-        {3, "Độ nét", "sharpen cas clarity detail"},
+        {3, "DLSS 5 Neural", "dlsstemporal dlssfirefly dlssmaterial dlssskin dlssgi"},
+        {3, "Độ nét", "sharpen cas clarity detail foveatedsharp"},
         {3, "Làm mịn", "fxaa deband"},
-        {4, "Ống kính", "dof dofstart autofocus bokehlight bokehhex tilt lensdistort lensdirt vignette aberration grain letterbox"},
-        {4, "Chuyển động và phong cách", "motionblur speedfx heat vhs toon lightning glow glowhue split"},
+        {4, "Ống kính", "dof dofstart autofocus bokehlight bokehhex swirlbokeh tilt lensdistort lensdirt vignette aberration grain letterbox"},
+        {4, "Chuyển động và phong cách", "speedfx heat vhs toon lightning glow glowhue split"},
     };
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
@@ -2477,6 +2749,7 @@ static NSString *convertFX(NSString *text, int *count) {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
         {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
         {"Kiểu QuantV", 40, 0x0f766e, 0x831843}, {"Kiểu NVE", 41, 0xf59e0b, 0x2563eb},
         {"Tự nhiên", 1, 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", 2, 0x1f6f8b, 0xb5653a},
@@ -2505,7 +2778,7 @@ static NSString *convertFX(NSString *text, int *count) {
     // bật / tắt nhanh: đang bật thì viền neon
     y = [self header:@"Bật / tắt nhanh" y:y in:home];
     static const char *const fx[] = { "Tia nắng", "SSAO + GI", "Lóa ngang", "Xoá phông", "Tự chỉnh sáng", "Hạt phim", "Quầng sáng", "Viền màu",
-        "Đèn gầm xe", "HDR", "Bloom", "Sương mù", "Giờ vàng", "Mộng mơ", "Bóng sơn xe", "Đường ướt", "Sấm chớp", "Mờ chuyển động" };
+        "Đèn gầm xe", "HDR", "Bloom", "Sương mù", "Giờ vàng", "Mộng mơ", "Bóng sơn xe", "Đường ướt", "Sấm chớp", "DLSS 5 Neural" };
     int nf = (int)(sizeof(fx) / sizeof(fx[0])), fc = cw >= 330 ? 3 : 2;
     CGFloat fw = (cw - (fc - 1) * 6) / fc;
     self.fxTiles = [NSMutableArray array];
@@ -2601,7 +2874,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 2: return gCfg.ao > 0.01f || gCfg.gi > 0.01f;
         case 3: return gCfg.flare > 0.01f || gCfg.streak > 0.01f;
         case 4: return gCfg.dof > 0.01f || gCfg.autofocus > 0.01f;
-        case 5: return gCfg.adapt > 0.01f;
+        case 5: return gCfg.adapt > 0.01f || gCfg.spotMeter > 0.01f;
         case 6: return gCfg.grain > 0.0001f;
         case 7: return gCfg.halation > 0.01f;
         case 8: return gCfg.aberration > 0.0001f;
@@ -2614,7 +2887,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 15: return gCfg.gloss > 0.01f;
         case 16: return gCfg.wetRoad > 0.01f;
         case 17: return gCfg.lightning > 0.01f;
-        case 18: return gCfg.motionBlur > 0.01f;
+        case 18: return gCfg.dlssFirefly > 0.01f || gCfg.dlssMaterial > 0.01f || gCfg.dlssGI > 0.01f || gCfg.dlssTemporal > 0.01f || gCfg.dlssSkin > 0.01f;
         default: return NO;
     }
 }
@@ -2695,7 +2968,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 2: turningOff = gCfg.ao > 0.01f || gCfg.gi > 0.01f; gCfg.ao = turningOff ? 0.0f : 0.62f; gCfg.gi = turningOff ? 0.0f : 0.22f; break;
         case 3: turningOff = gCfg.flare > 0.01f || gCfg.streak > 0.01f; gCfg.flare = turningOff ? 0.0f : 0.55f; gCfg.streak = turningOff ? 0.0f : 0.48f; break;
         case 4: turningOff = gCfg.dof > 0.01f || gCfg.autofocus > 0.01f; gCfg.dof = turningOff ? 0.0f : 0.58f; gCfg.dofStart = 28.0f; gCfg.autofocus = turningOff ? 0.0f : 0.30f; break;
-        case 5: turningOff = gCfg.adapt > 0.01f; gCfg.adapt = turningOff ? 0.0f : 0.42f; gCfg.autoExp = 1.0f; break;
+        case 5: turningOff = gCfg.adapt > 0.01f || gCfg.spotMeter > 0.01f; gCfg.adapt = turningOff ? 0.0f : 0.42f; if (turningOff) gCfg.spotMeter = 0.0f; gCfg.autoExp = 1.0f; break;
         case 6: turningOff = gCfg.grain > 0.0001f; gCfg.grain = turningOff ? 0.0f : 0.008f; break;
         case 7: turningOff = gCfg.halation > 0.01f; gCfg.halation = turningOff ? 0.0f : 0.18f; break;
         case 8: turningOff = gCfg.aberration > 0.0001f; gCfg.aberration = turningOff ? 0.0f : 0.0025f; break;
@@ -2708,10 +2981,14 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 15: turningOff = gCfg.gloss > 0.01f; gCfg.gloss = turningOff ? 0.0f : 0.6f; break;
         case 16: turningOff = gCfg.wetRoad > 0.01f; gCfg.wetRoad = turningOff ? 0.0f : 0.8f; break;
         case 17: turningOff = gCfg.lightning > 0.01f; gCfg.lightning = turningOff ? 0.0f : 0.7f; break;
-        case 18: turningOff = gCfg.motionBlur > 0.01f; gCfg.motionBlur = turningOff ? 0.0f : 0.8f; break;
+        case 18:
+            turningOff = [self fxOn:18];
+            gCfg.dlssFirefly = turningOff ? 0.0f : 0.75f; gCfg.dlssMaterial = turningOff ? 0.0f : 0.70f; gCfg.dlssGI = turningOff ? 0.0f : 0.65f;
+            gCfg.dlssTemporal = turningOff ? 0.0f : 0.60f; gCfg.dlssSkin = turningOff ? 0.0f : 0.55f;
+            break;
         default: return;
     }
-    NSArray *names = @[@"", @"Volumetric Light Rays", @"SSAO + GI", @"Anamorphic Flare", @"Cinematic Bokeh", @"Auto Exposure", @"Film Grain", @"Highlight Halation", @"Chromatic Aberration", @"Đèn gầm xe", @"HDR", @"Bloom", @"Sương mù", @"Giờ vàng", @"Mộng mơ", @"Bóng sơn xe", @"Đường ướt", @"Sấm chớp", @"Mờ chuyển động"];
+    NSArray *names = @[@"", @"Volumetric Light Rays", @"SSAO + GI", @"Anamorphic Flare", @"Cinematic Bokeh", @"Auto Exposure", @"Film Grain", @"Highlight Halation", @"Chromatic Aberration", @"Đèn gầm xe", @"HDR", @"Bloom", @"Sương mù", @"Giờ vàng", @"Mộng mơ", @"Bóng sơn xe", @"Đường ướt", @"Sấm chớp", @"DLSS 5 Neural"];
     NSString *name = names[(NSUInteger)b.tag];
     if ((b.tag == 1 || b.tag == 2 || b.tag == 4) && !gHasDepth)
         self.status.text = [NSString stringWithFormat:@"%@ đã %@; cần depth hợp lệ để hiển thị đầy đủ.", name, turningOff ? @"tắt" : @"bật"];
