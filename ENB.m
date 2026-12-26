@@ -89,6 +89,7 @@ typedef struct {
     float dlssColorBleed, dlssPBR, dlssDepthLight, dlssCinemaTone;
     float dlssTemporalSharp, dlssDirSharp, dlssRayRecon;
     float sirenBounce, policeSpot, dashcamHUD, flirMode;
+    float rsCurves, rsLift, rsGain, rsDpx, rsSepia, rsMono, rsPoster, rsCrt;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -132,6 +133,7 @@ static NSString *shaderSource(void) {
         float dlssColorBleed; float dlssPBR; float dlssDepthLight; float dlssCinemaTone;
         float dlssTemporalSharp; float dlssDirSharp; float dlssRayRecon;
         float sirenBounce; float policeSpot; float dashcamHUD; float flirMode;
+        float rsCurves; float rsLift; float rsGain; float rsDpx; float rsSepia; float rsMono; float rsPoster; float rsCrt;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -144,11 +146,15 @@ static NSString *shaderSource(void) {
         float2 vp = float2(p.vpW, p.vpH);
         return d.read(uint2(clamp(uv * vp, float2(0.0f), vp - 1.0f)));
     }
-    // Replace invalid HUD depth with the sky sentinel for every direct and neighbor read.
-    // This prevents depth-based filters from sampling the game's cleared minimap rectangle.
+    // Game ghi đè depth trong ô quanh mini map: nội suy từ hai bên ô cùng hàng (không để trống, tránh lộ khung).
     float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
-        if (depthHudMask(uv, p) > 0.001f)
-            return (p.reversedZ != 0u) ? 0.0f : 1.0f;
+        float wide = 1290.0f * p.vpW / p.vpH;
+        float2 at = float2(uv.x * wide, uv.y * 1290.0f);
+        if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
+            float zl = rawRead(d, float2(168.0f / wide, uv.y), p);
+            float zr = rawRead(d, float2(804.0f / wide, uv.y), p);
+            return mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
+        }
         return rawRead(d, uv, p);
     }
     bool isSky(float z, constant Params &p) {
@@ -169,11 +175,7 @@ static NSString *shaderSource(void) {
     // Vùng depth bị game xoá quanh HUD mini map lớn hơn phần bản đồ nhìn thấy.
     // Mặt nạ này CHỈ dùng cho hiệu ứng cần depth; không chặn màu/nét 2D.
     float depthHudMask(float2 uv, constant Params &p) {
-        float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
-        float2 lo = float2(0.0f, 900.0f);
-        float2 hi = float2(620.0f, 1290.0f);
-        float2 outside = max(max(lo - at, at - hi), float2(0.0f));
-        return 1.0f - smoothstep(0.0f, 32.0f, length(outside));
+        return 0.0f;   // depth vùng này đã được nội suy trong rawDepth, không cần chặn hiệu ứng nữa
     }
     bool depthSampleValid(float2 uv, constant Params &p) {
         return all(uv >= float2(0.0f)) && all(uv <= float2(1.0f)) && depthHudMask(uv, p) <= 0.001f;
@@ -488,7 +490,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         float3 lo = min(m0, min(min(t0, t1), min(t2, t3)));
         float3 hi = max(m0, max(max(t0, t1), max(t2, t3)));
         // DLSS 5: ổn định theo thời gian. Lịch sử lưu trước bước làm nét / chỉnh màu nên so được với màu frame hiện tại
-        if (p.dlssTemporal > 0.001f) {
+        if (p.dlssTemporal > 0.001f || p.dlssTemporalSharp > 0.001f) {
             if (p.historyOK != 0u) {
                 float2 screen = (float2(gid) + 0.5f) * px;
                 float2 vel = float2(car.motion.x / aspect, car.motion.y);      // cảnh dời bao nhiêu từ khung trước
@@ -1649,6 +1651,35 @@ float hudCalm(float2 uv) { return 0.0f; }
             c = chroma * mappedLum;
             c = mix(c, (c - 0.18f) * 1.035f + 0.18f, toneAmt * 0.18f);
         }
+        // Bộ hiệu ứng kiểu ReShade (viết riêng cho bản này). Thanh nào = 0 thì bỏ qua, không tốn máy.
+        if (p.rsLift != 0.0f) c += p.rsLift * 0.12f * (1.0f - saturate(c));
+        if (p.rsGain != 0.0f) c *= 1.0f + p.rsGain * 0.35f;
+        if (p.rsCurves > 0.0f) {
+            float y = saturate(luma(c));
+            float sy = y * y * (3.0f - 2.0f * y);
+            c += (sy - y) * p.rsCurves;
+        }
+        if (p.rsDpx > 0.0f) {   // phim in: đường cong riêng cho từng kênh
+            float3 k = saturate(c);
+            float3 f = 1.0f / (1.0f + exp((float3(0.46f, 0.49f, 0.52f) - k) * 6.5f));
+            float3 f0 = 1.0f / (1.0f + exp(float3(0.46f, 0.49f, 0.52f) * 6.5f));
+            float3 f1 = 1.0f / (1.0f + exp((float3(0.46f, 0.49f, 0.52f) - 1.0f) * 6.5f));
+            f = (f - f0) / (f1 - f0);
+            f = mix(float3(luma(f)), f, 1.12f);
+            c = mix(c, f, p.rsDpx);
+        }
+        if (p.rsSepia > 0.0f) c = mix(c, luma(c) * float3(1.20f, 1.00f, 0.74f), p.rsSepia);
+        if (p.rsMono > 0.0f) c = mix(c, float3(luma(c)), p.rsMono);
+        if (p.rsPoster > 0.0f) {
+            float steps = mix(32.0f, 5.0f, p.rsPoster);
+            c = floor(saturate(c) * steps + 0.5f) / steps;
+        }
+        if (p.rsCrt > 0.0f) {   // màn hình bóng đèn hình: sọc ngang + ô màu RGB
+            float row = 0.5f + 0.5f * cos(float(gid.y) * 2.0943951f);
+            uint m = gid.x % 3u;
+            float3 mask = float3(m == 0u ? 1.0f : 0.82f, m == 1u ? 1.0f : 0.82f, m == 2u ? 1.0f : 0.82f);
+            c *= mix(float3(1.0f), mask * (0.78f + 0.22f * row) * 1.22f, p.rsCrt);
+        }
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         if (p.dehaze > 0.0f) {
             float veil = p.dehaze * 0.12f;
@@ -2780,7 +2811,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     // hai texture lịch sử luân phiên; tắt thì trả lại bộ nhớ
     id<MTLTexture> histIn = gHistoryOff[0], histOut = gHistoryOff[1];
     p.historyOK = 0;
-    if (p.dlssTemporal > 0.001f) {
+    if (p.dlssTemporal > 0.001f || p.dlssTemporalSharp > 0.001f) {
         if (!gHistoryTex[0] || gHistoryTex[0].width != color.width || gHistoryTex[0].height != color.height) {
             for (int k = 0; k < 2; k++)
                 gHistoryTex[k] = makeTex(MTLPixelFormatRGB10A2Unorm, color.width, color.height,
@@ -2792,7 +2823,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
             histOut = gHistoryTex[gFrame & 1];
             p.historyOK = gHistoryFrame != 0 && gHistoryFrame == gFrame - 1;
             gHistoryFrame = gFrame;
-        } else p.dlssTemporal = 0;
+        } else p.dlssTemporal = p.dlssTemporalSharp = 0;
     } else { gHistoryTex[0] = nil; gHistoryTex[1] = nil; gHistoryFrame = 0; }
 
     uint32_t idx = gFrame % 3;
@@ -3064,6 +3095,14 @@ static const MenuItem kItems[] = {
     ITEM("wetroad", "Đường ướt phản chiếu", wetRoad, 0, 1, 3),
     ITEM("lightning", "Sấm chớp", lightning, 0, 1, 3),
     ITEM("orton", "Mộng mơ", orton, 0, 1, 3),
+    ITEM("curves", "ReShade: đường cong S", rsCurves, 0, 1, 1),
+    ITEM("lift", "ReShade: nâng vùng tối", rsLift, -1, 1, 1),
+    ITEM("gain", "ReShade: đẩy vùng sáng", rsGain, -1, 1, 1),
+    ITEM("dpx", "ReShade: màu phim DPX", rsDpx, 0, 1, 1),
+    ITEM("sepia", "ReShade: nâu cổ điển", rsSepia, 0, 1, 1),
+    ITEM("mono", "ReShade: đen trắng", rsMono, 0, 1, 1),
+    ITEM("posterize", "ReShade: ít màu (poster)", rsPoster, 0, 1, 3),
+    ITEM("crt", "ReShade: màn hình CRT", rsCrt, 0, 1, 3),
 };
 #define ITEM_N ((int)(sizeof(kItems) / sizeof(kItems[0])))
 
