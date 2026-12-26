@@ -99,7 +99,7 @@ static ENBParams gCfg = {
     .vibrance = 0.08f, .temperature = 0.08f, .tealOrange = 0.1f, .levels = 0.5f, .vignette = 0.2f,
     .red = 0.0f, .green = 0.0f, .blue = 0.0f,
     .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
-    .mapL = 0.018f, .mapR = 0.205f, .mapT = 0.795f,
+    .mapL = 0.0f, .mapR = 0.0f, .mapT = 1.0f,
     .trailDecay = 0.5f,
     .skyExposure = 1.0f, .groundContrast = 1.0f,
     .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,
@@ -3198,7 +3198,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
 - (void)save {
     NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\n", gCfg.enable > 0.5f, gFov];
     for (int i = 0; i < ITEM_N; i++) [t appendFormat:@"%s=%.4f\n", kItems[i].key, *itemValue(i)];
-    if (gMapUserX) [t appendFormat:@"mapleft=%.4f\nmapright=%.4f\n", gCfg.mapL, gCfg.mapR];
+    [t appendString:@"mapleft=0.0000\nmapright=0.0000\n"];
     [t appendFormat:@"maptop=%.4f\nlook=%d\n", gCfg.mapT, (int)(gCfg.lookId + 0.5f)];
     NSError *err = nil;
     [NSUserDefaults.standardUserDefaults setObject:t forKey:@"enbIni"];   // bản dự phòng nếu file bị mất
