@@ -2818,9 +2818,9 @@ static NSString *convertFX(NSString *text, int *count) {
             if ([v isKindOfClass:UIButton.class] && ((UIButton *)v).tag == itemIdx) v.hidden = !show;
             if ([v isKindOfClass:UIButton.class] && (((UIButton *)v).tag == itemIdx + 1 || ((UIButton *)v).tag == -(itemIdx + 1))) {
                 // tag nút +/- được đối chiếu theo đúng hàng của slider.
-                if (fabs(CGRectGetMidY(v.frame) - CGRectGetMidY(sl.frame)) < 8.0) v.hidden = !show;
+                if (fabs((v.frame.origin.y + v.frame.size.height * 0.5) - (sl.frame.origin.y + sl.frame.size.height * 0.5)) < 8.0) v.hidden = !show;
             }
-            if ([v isKindOfClass:UILabel.class] && fabs(CGRectGetMidY(v.frame) - (CGRectGetMinY(sl.frame) - 11.0)) < 5.0) {
+            if ([v isKindOfClass:UILabel.class] && fabs((v.frame.origin.y + v.frame.size.height * 0.5) - (sl.frame.origin.y - 11.0)) < 5.0) {
                 v.hidden = !show;
             }
         }
@@ -3309,14 +3309,14 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     UIViewController *top = self.button.window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top) return;
-    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    id av = [[UIK(UIActivityViewController) alloc] initWithActivityItems:@[url] applicationActivities:nil];
     if (av.popoverPresentationController) av.popoverPresentationController.sourceView = self.button;
     [top presentViewController:av animated:YES completion:nil];
 }
 - (void)copyConfig {
     [self save];
     NSString *cfg = [NSString stringWithContentsOfFile:iniPath() encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    UIPasteboard.generalPasteboard.string = cfg;
+    [[UIK(UIPasteboard) generalPasteboard] setString:cfg];
     self.status.text = @"Đã sao chép cấu hình enb.ini";
 }
 - (void)reset {
