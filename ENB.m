@@ -133,22 +133,9 @@ static NSString *shaderSource(void) {
         float2 vp = float2(p.vpW, p.vpH);
         return d.read(uint2(clamp(uv * vp, float2(0.0f), vp - 1.0f)));
     }
-    // Game ghi đè depth trong ô chữ nhật quanh mini map, làm hiệu ứng dùng depth lộ thành khung.
-    // Trong ô đó lấy depth nội suy từ hai bên ngoài ô cùng hàng (mặt đường phẳng thì nội suy đúng).
-    // Số đo theo chiều cao chuẩn 1290: ô của game là x 182..790, y từ 1012 trở xuống.
+    // Read the actual depth; do not synthesize depth inside a HUD rectangle.
     float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
-        // Feather depth reconstruction at the HUD boundary to avoid a rectangular seam.
-        float wide = 1290.0f * p.vpW / p.vpH;
-        float2 at = float2(uv.x * wide, uv.y * 1290.0f);
-        float z = rawRead(d, uv, p);
-        if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
-            float zl = rawRead(d, float2(168.0f / wide, uv.y), p);
-            float zr = rawRead(d, float2(804.0f / wide, uv.y), p);
-            float zi = mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
-            float edge = min(min(at.x - 172.0f, 800.0f - at.x), at.y - 1006.0f);
-            return mix(z, zi, smoothstep(0.0f, 32.0f, edge));
-        }
-        return z;
+        return rawRead(d, uv, p);
     }
     bool isSky(float z, constant Params &p) {
         return (p.reversedZ != 0u) ? (z <= 1e-6f) : (z >= 0.999999f);
@@ -201,7 +188,12 @@ static NSString *shaderSource(void) {
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
 float mapFade(float2 uv, constant Params &p) {
-    return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
+    // Protect the radar and its bars. Feather only outside the HUD footprint.
+    float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
+    float2 lo = float2(180.0f, 1000.0f);
+    float2 hi = float2(790.0f, 1290.0f);
+    float2 outside = max(max(lo - at, at - hi), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 90.0f, length(outside));
 }
 
 // Toạ độ HUD: đổi uv sang "điểm chuẩn" theo chiều cao 1290. HUD co theo chiều cao màn hình,
@@ -987,7 +979,7 @@ float hudCalm(float2 uv) {
         }
 
         // Mưa bám thân xe: tọa độ local lấy từ bounding box ScriptHookV, không phụ thuộc depth-normal/camera.
-        if (p.carRain > 0.001f && car.up.w > 0.02f && p.hasDepth != 0u && !sky0 && shv && -P0.z < 58.0f) {
+        if (p.carRain > 0.001f && car.up.w > 0.02f && p.hasDepth != 0u && !sky0 && shv && -P0.z < 75.0f) {
             float keepCarRain = 1.0f - mapFade(uv, p);
             float3 pedUp = normalize(car.up.xyz + float3(0.0f, 1e-4f, 0.0f));
             int pedN = min(int(car.info.z), 8);
@@ -1011,12 +1003,12 @@ float hudCalm(float2 uv) {
                     float3 q3 = float3(dot(car.box[ci].r0, carP), dot(car.box[ci].r1, carP), dot(car.box[ci].r2, carP));
                     float3 lo = q3 - car.box[ci].bmin.xyz;
                     float3 hi = car.box[ci].bmax.xyz - q3;
-                    if (lo.x > -0.22f && lo.y > -0.90f && lo.z > 0.08f &&
-                        hi.x > -0.22f && hi.y > -0.90f && hi.z > -0.35f) {   // hộp xe hay lệch dọc theo xe: nới để không hụt đuôi, cốp
+                    if (lo.x > -0.30f && lo.y > -0.40f && lo.z > -0.05f &&
+                        hi.x > -0.30f && hi.y > -0.40f && hi.z > -0.25f) {   // hộp xe hay lệch dọc theo xe: nới để không hụt đuôi, cốp
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         bool topFace = nC.z >= max(nC.x, nC.y);
                         float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
-                        float wind = 0.0f;
+                        float wind = saturate(car.box[ci].bmax.w);
                         // giọt nhỏ đứng yên trên xe; giọt lớn chảy loang xuống theo dốc; xe chạy thêm vệt nước nhoè đứng yên
                         float still = 1.0f - smoothstep(0.0f, 0.35f, car.box[ci].bmax.w);
                         float scale = mix(11.0f, 24.0f, saturate(p.dropAmount));
@@ -1027,11 +1019,11 @@ float hudCalm(float2 uv) {
                         float2 jitter0 = float2(hash21(id0 + 7.1f), hash21(id0 + 31.7f));
                         float2 d0 = f0 - (0.18f + jitter0 * 0.64f);
                         float d0Dist = length(float2(d0.x, d0.y / (1.0f + 0.16f * wind)));
-                        float radius0 = mix(0.11f, 0.25f, seed0) * p.dropSize * (1.0f - 0.14f * wind);
+                        float radius0 = mix(0.13f, 0.27f, seed0) * p.dropSize;
                         // chống nhấp nháy: giọt nhỏ hơn ~1 pixel thì nới cho đủ 1 pixel (không ẩn đi)
                         float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;          // 1 pixel dài bao nhiêu mét
                         radius0 = max(radius0, min(1.1f * pxM * scale, 0.28f));
-                        float smallDrop = (1.0f - smoothstep(radius0 * 0.62f, radius0, d0Dist)) * step(0.16f, seed0) * (1.0f - 0.24f * wind);
+                        float smallDrop = (1.0f - smoothstep(radius0 * 0.62f, radius0, d0Dist)) * step(0.16f, seed0);
 
                         // Lớp hạt mưa nhỏ dày (micro-beads), giữ vẻ lấp lánh cả khi xe chạy.
                         float scaleM = mix(22.0f, 34.0f, saturate(p.dropAmount));
@@ -1043,10 +1035,10 @@ float hudCalm(float2 uv) {
                         float2 dM = fM - (0.16f + jitterM * 0.68f);
                         float dMDist = length(float2(dM.x, dM.y / (1.0f + 0.18f * wind)));
                         float radiusM = max(mix(0.10f, 0.21f, seedM) * 0.85f, min(1.1f * pxM * scaleM, 0.24f));
-                        float microDrop = (1.0f - smoothstep(radiusM * 0.58f, radiusM, dMDist)) * step(0.16f, seedM) * (1.0f - 0.32f * wind);
+                        float microDrop = (1.0f - smoothstep(radiusM * 0.58f, radiusM, dMDist)) * step(0.16f, seedM);
 
                         float nWet = vnoise(carUV * 6.5f + float2(0.0f, 4.7f));
-                        float patch = smoothstep(0.54f, 0.80f, nWet) * wetBody * 0.12f;
+                        float patch = smoothstep(0.48f, 0.78f, nWet) * wetBody * 0.24f;
 
                         // Giọt chảy mảnh, khi xe chạy gió đẩy ngược lên và để lại vệt nước trong mượt (không viền tối).
                         // nước chảy theo dốc: hông/đầu/đuôi chảy xuống; kính lái, capo dốc về trước; kính sau, cốp dốc về sau
@@ -1063,17 +1055,17 @@ float hudCalm(float2 uv) {
                         float dx = ff.x - xPath - bend;
                         float dy = ff.y - yHead;
                         float headR = max(mix(0.10f, 0.19f, hash21(flowCell + 91.2f)) * p.dropSize, min(1.1f * pxM * mix(5.5f, 9.0f, saturate(p.dropAmount)), 0.22f));
-                        float headDist = length(float2(dx, dy / (1.0f + 0.45f * wind)));
-                        float activeFlow = max(rainFlow, saturate(wetBody * 0.65f));
-                        float flowSeed = step(0.34f, seed1);
+                        float headDist = length(float2(dx, dy / (1.0f + 0.15f * wind)));
+                        float activeFlow = max(rainFlow, saturate(wetBody * 0.85f));
+                        float flowSeed = step(0.22f, seed1);
                         float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
-                        float behind = fract(ff.y - yHead + 1.0f);   // vệt nước nằm phía trên giọt
+                        float behind = fract(yHead - ff.y + 1.0f);   // vệt nước nằm phía trên giọt
                         // Keep water on flat panels as well; use the vehicle longitudinal axis there.   // chỗ phẳng không có giọt chảy, chỉ còn hạt nhỏ đọng yên
                         float edgeFade = 1.0f;
                         head *= edgeFade * step(0.5f, flowSeed);
                         // vệt loang: càng xa giọt càng rộng và mờ dần, mép lượn không đều
                         float ragged = 0.65f + 0.70f * vnoise(flowUV * float2(9.0f, 5.0f));
-                        float trailWidth = headR * (0.65f + 1.10f * behind) * ragged;
+                        float trailWidth = headR * (0.85f + 1.65f * behind) * ragged;
                         float trail = (1.0f - smoothstep(trailWidth * 0.35f, trailWidth + 0.03f, abs(dx))) *
                                       (1.0f - smoothstep(0.05f, 0.85f, behind)) * flowSeed * activeFlow * edgeFade;
                         trail *= wetBody;
@@ -1081,7 +1073,7 @@ float hudCalm(float2 uv) {
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
                         float totalTrail = saturate(trail + patch);
                         c = mix(c, c * 0.82f + envCol * 0.15f, wetBody);   // lớp ướt phủ cả thân xe, giữ cả khi xe chạy
-                        float moving = (1.0f - still) * wetBody;
+                        float moving = (1.0f - still) * wetBody * 0.35f;
                         if (moving > 0.001f) {   // xe chạy: nước bị gió kéo thành vệt dài, không chạy theo thời gian nên không trượt
                             float2 st = topFace ? q3.xy : (nC.x >= nC.y ? q3.zy : q3.xz);
                             float fine = 1.0f - smoothstep(0.35f, 0.9f, pxM * 34.0f);      // xa quá thì bỏ vệt mảnh cho khỏi nhiễu
@@ -1453,6 +1445,9 @@ float hudCalm(float2 uv) {
             if (uv.x < p.split) c = base.rgb;
             if (abs(uv.x - p.split) < px.x * 2.0f) c = float3(1.0f);
         }
+        // Preserve the game HUD after all effects (including colour and vignette).
+        float hudKeep = mapFade((float2(gid) + 0.5f) / size, p);
+        if (hudKeep > 0.0f) c = mix(c, src.read(gid).rgb, hudKeep);
         dst.write(float4(saturate(c), base.a), gid);
     }
 
@@ -1625,7 +1620,7 @@ static void carScript(void) {
                 v = NV(0x3FEF770D40960D5AULL, (uint32_t)all[k], 1);
                 float dx = asF(v[0]) - cx, dy = asF(v[1]) - cy, dz = asF(v[2]) - cz;
                 float d = sqrtf(dx * dx + dy * dy + dz * dz);
-                if (d > 50.0f || dx * F[0] + dy * F[1] + dz * F[2] < -6.0f) continue;
+                if (d > 75.0f || dx * F[0] + dy * F[1] + dz * F[2] < -6.0f) continue;
                 if (count == ENB_MAX_CARS && d >= dist[count - 1]) continue;   // đầy chỗ, xe này xa hơn
                 int j = count < ENB_MAX_CARS ? count++ : ENB_MAX_CARS - 1;
                 while (j > 0 && dist[j - 1] > d) { dist[j] = dist[j - 1]; near[j] = near[j - 1]; j--; }
