@@ -1,54 +1,20 @@
-name: Build Dylibs
-
-on:
-  push:
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+name: Build ENB
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: macos-latest
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Compile Dylibs
         run: |
           mkdir -p out
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-
-          ENB_SRC=$(find . -maxdepth 3 \( -iname "ENB.m" -o -iname "ENB" \) | head -n 1)
-          if [ -n "$ENB_SRC" ]; then
-            sed -E 's/UIK\((UIColor|UIBezierPath)\)/\1/g' "$ENB_SRC" > out/ENB_patched.m
-            xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
-              -isysroot "$SDK" -miphoneos-version-min=13.0 \
-              -fobjc-arc -O2 -dynamiclib \
-              -install_name @rpath/ENB.dylib \
-              -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
-              out/ENB_patched.m -o out/ENB.dylib
-            rm out/ENB_patched.m
-            codesign -f -s - out/ENB.dylib
-          fi
-
-          KL_SRC=$(find . -maxdepth 3 -iname "KinhLai.m" | head -n 1)
-          if [ -n "$KL_SRC" ]; then
-            xcrun -sdk iphoneos clang -x objective-c -arch arm64 \
-              -isysroot "$SDK" -miphoneos-version-min=13.0 \
-              -fobjc-arc -O2 -dynamiclib \
-              -install_name @rpath/KinhLai.dylib \
-              -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
-              "$KL_SRC" -o out/KinhLai.dylib
-            codesign -f -s - out/KinhLai.dylib
-          fi
-
-          ls -lh out/
-
+          SRC=$(ls *.m | head -n 1)
+          xcrun --sdk iphoneos clang -dynamiclib -arch arm64 -fobjc-arc -O2 \
+            -framework Foundation -framework UIKit -framework Metal \
+            -framework QuartzCore -framework CoreGraphics -framework Photos \
+            "$SRC" -o out/ENB.dylib
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Dylibs
-          path: out/*.dylib
-          if-no-files-found: error
+          name: ENB-dylib
+          path: out/ENB.dylib
