@@ -187,10 +187,11 @@ float mapFade(float2 uv, constant Params &p) {
     return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
 }
 
-// góc mini map: hình gốc + chỉnh màu (xem bước cuối). Mép chuyển rất rộng, bo tròn, nên không thành ô mới
+// góc mini map: hình gốc + chỉnh màu (xem bước cuối). Viền ôm sát bản đồ và thanh máu / giáp
+// số đo theo ảnh chụp máy 2796x1290: trái 0.089, phải 0.207, trên 0.806, kéo xuống đáy
 float mapCore(float2 uv, constant Params &p) {
-    float2 out2 = max(float2(uv.x - 0.24f, 0.74f - uv.y), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 0.09f, length(out2));
+    float2 out2 = max(max(float2(0.089f, 0.806f) - uv, uv - float2(0.207f, 1.0f)), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 0.006f, length(out2));
 }
 
 // góc mini map: 1 = không làm nét / tương phản cục bộ, chuyển rất rộng. Màu vẫn chỉnh như cả khung nên không tạo ô
