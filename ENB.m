@@ -91,7 +91,7 @@ typedef struct {
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .carRain = 0.85f, .dropAmount = 0.75f, .dropSize = 0.60f, .dropSpeed = 0.85f, .carLag = 0.0f, .carSync = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
+    .enable = 1, .carRain = 1.00f, .dropAmount = 1.00f, .dropSize = 0.56f, .dropSpeed = 0.90f, .wetRoad = 0.80f, .carLag = 0.0f, .carSync = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -183,15 +183,12 @@ static NSString *shaderSource(void) {
 
 // vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
 float mapFade(float2 uv, constant Params &p) {
-    float cy = (p.mapT + 0.99f) * 0.5f;
-    float ry = max(0.99f - p.mapT, 0.08f) * 0.62f;
-    return 1.0f - smoothstep(0.82f, 1.38f, length((uv - float2((p.mapL + p.mapR) * 0.5f, cy)) / float2((p.mapR - p.mapL) * 0.5f, ry)));
+    return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
 }
 
 // lõi che HUD: chỉ phần trong của bản đồ + thanh máu / giáp, mép ngoài mềm
 float mapCore(float2 uv, constant Params &p) {
-    float2 out2 = max(max(float2(p.mapL + 0.006f, p.mapT + 0.015f) - uv, uv - float2(p.mapR - 0.018f, 1.0f)), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 0.012f, length(out2));
+    return 0.0f;
 }
 
     float bayer4(uint2 g) {
@@ -985,48 +982,71 @@ float mapCore(float2 uv, constant Params &p) {
                         float2 uvSide = float2(q3.y, q3.z);
                         float2 uvFront = float2(q3.x, q3.z);
                         float2 carUV = uvTop * faceW.z + uvSide * faceW.x + uvFront * faceW.y;
-                        float scale = mix(17.0f, 42.0f, saturate(p.dropAmount));
-                        float2 cell = carUV * scale;
+                        float wind = saturate(car.box[ci].bmax.w);
+                        float scale = mix(11.0f, 24.0f, saturate(p.dropAmount));
+                        float2 cell = carUV * scale + float2(0.0f, wind * car.rain.w * 0.22f);
                         float2 id0 = floor(cell);
                         float2 f0 = fract(cell);
                         float seed0 = hash21(id0 + float2(car.rain.y * 0.013f, 19.7f));
                         float2 jitter0 = float2(hash21(id0 + 7.1f), hash21(id0 + 31.7f));
                         float2 d0 = f0 - (0.18f + jitter0 * 0.64f);
-                        float radius0 = mix(0.035f, 0.12f, seed0) * p.dropSize;
-                        float smallDrop = (1.0f - smoothstep(radius0 * 0.55f, radius0, length(d0))) * step(0.34f, seed0);
-                        float nWet = vnoise(carUV * 8.0f + float2(car.rain.y * 0.001f, 4.7f));
-                        float patch = smoothstep(0.56f, 0.82f, nWet) * wetBody * 0.10f;
+                        float d0Dist = length(float2(d0.x, d0.y / (1.0f + 0.16f * wind)));
+                        float radius0 = mix(0.11f, 0.25f, seed0) * p.dropSize * (1.0f - 0.14f * wind);
+                        float smallDrop = (1.0f - smoothstep(radius0 * 0.62f, radius0, d0Dist)) * step(0.16f, seed0) * (1.0f - 0.24f * wind);
 
-                        // Giọt lớn chảy theo trục dọc của từng mặt; đường đi uốn nhẹ bằng vnoise.
-                        float2 flowUV = carUV * mix(8.0f, 18.0f, saturate(p.dropAmount));
+                        // Lớp hạt mưa nhỏ dày (micro-beads), giữ vẻ lấp lánh cả khi xe chạy.
+                        float scaleM = mix(22.0f, 34.0f, saturate(p.dropAmount));
+                        float2 cellM = carUV * scaleM + float2(0.0f, wind * car.rain.w * 0.35f);
+                        float2 idM = floor(cellM);
+                        float2 fM = fract(cellM);
+                        float seedM = hash21(idM + float2(113.4f, 67.8f));
+                        float2 jitterM = float2(hash21(idM + float2(19.3f, 5.7f)), hash21(idM + float2(43.1f, 29.2f)));
+                        float2 dM = fM - (0.16f + jitterM * 0.68f);
+                        float dMDist = length(float2(dM.x, dM.y / (1.0f + 0.18f * wind)));
+                        float radiusM = mix(0.10f, 0.21f, seedM) * 0.85f;
+                        float microDrop = (1.0f - smoothstep(radiusM * 0.58f, radiusM, dMDist)) * step(0.16f, seedM) * (1.0f - 0.32f * wind);
+
+                        float nWet = vnoise(carUV * 6.5f + float2(car.rain.y * 0.001f, 4.7f));
+                        float patch = smoothstep(0.54f, 0.80f, nWet) * wetBody * 0.12f;
+
+                        // Giọt chảy mảnh, khi xe chạy gió đẩy ngược lên và để lại vệt nước trong mượt (không viền tối).
+                        float2 flowUV = carUV * mix(5.5f, 9.0f, saturate(p.dropAmount));
                         float2 flowCell = floor(flowUV);
                         float2 ff = fract(flowUV);
                         float seed1 = hash21(flowCell + 53.3f);
                         float xPath = 0.18f + 0.64f * hash21(flowCell + 11.9f);
-                        float yHead = fract(seed1 - car.rain.x * p.dropSpeed * 0.45f);
-                        float bend = (vnoise(float2(flowCell.x * 0.7f, flowUV.y * 0.35f + car.rain.y * 0.002f)) - 0.5f) * 0.12f;
+                        float effSpeed = (1.0f - wind) * car.rain.x * p.dropSpeed * 0.42f - wind * car.rain.w * p.dropSpeed * 0.68f;
+                        float yHead = fract(seed1 + effSpeed);
+                        float bend = (vnoise(float2(flowCell.x * 0.7f, flowUV.y * 0.35f + car.rain.y * 0.002f)) - 0.5f) * (0.11f * (1.0f - 0.5f * wind));
                         float dx = ff.x - xPath - bend;
                         float dy = ff.y - yHead;
-                        float headR = mix(0.045f, 0.11f, hash21(flowCell + 91.2f)) * p.dropSize;
-                        float head = (1.0f - smoothstep(headR * 0.55f, headR, length(float2(dx, dy)))) * step(0.58f, seed1);
-                        float behind = fract(yHead - ff.y + 1.0f);
-                        float trailWidth = headR * (0.18f + 0.72f * (1.0f - behind));
-                        float trail = (1.0f - smoothstep(trailWidth, trailWidth + 0.025f, abs(dx))) *
-                                      (1.0f - smoothstep(0.04f, 0.72f, behind)) * step(0.58f, seed1) * rainFlow;
-                        trail *= wetBody * (1.0f - smoothstep(0.72f, 1.0f, behind));
+                        float headR = mix(0.10f, 0.19f, hash21(flowCell + 91.2f)) * p.dropSize * (1.0f - 0.25f * wind);
+                        float headDist = length(float2(dx, dy / (1.0f + 0.45f * wind)));
+                        float activeFlow = max(rainFlow, saturate(wetBody * 0.65f));
+                        float flowSeed = step(0.34f, seed1);
+                        float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
+                        float behindDown = fract(yHead - ff.y + 1.0f);
+                        float behindUp = fract(ff.y - yHead + 1.0f);
+                        float behind = mix(behindDown, behindUp, wind);
+                        float trailWidth = headR * (0.28f + 0.52f * (1.0f - behind)) * (1.0f - 0.18f * wind);
+                        float trail = (1.0f - smoothstep(trailWidth * 0.6f, trailWidth + 0.018f, abs(dx))) *
+                                      (1.0f - smoothstep(0.03f, 0.72f + 0.20f * wind, behind)) * flowSeed * activeFlow;
+                        trail *= wetBody * (1.0f - smoothstep(0.75f, 1.0f, behind));
+
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
                         float totalTrail = saturate(trail + patch);
-                        c *= 1.0f - (0.16f + 0.18f * nightWet) * totalTrail;
-                        c += envCol * (0.22f + nightWet * 0.12f) * totalTrail;
-                        c *= 1.0f - 0.06f * smallDrop * wetBody;
-                        float dropMask = saturate(head * rainFlow * wetBody + smallDrop * wetBody * 0.55f);
-                        float edge = smoothstep(0.42f, 0.90f, length(float2(dx, dy)) / max(headR, 1e-4f)) * head;
-                        float lampBoost = 1.0f + 1.8f * nightWet * smoothstep(0.12f, 0.48f, luma(mip4));
-                        float glint = (pow(saturate(1.0f - length(float2(dx + headR * 0.24f, dy - headR * 0.28f)) / max(headR * 0.42f, 1e-4f)), 5.0f) * 0.85f
-                                      + edge * 0.22f) * dropMask * lampBoost;
-                        c = mix(c, c * 0.78f + envCol * 0.32f, dropMask * 0.42f);
-                        c += envCol * glint * 0.62f + float3(1.0f) * glint * 0.10f;
+                        c *= 1.0f - (0.22f + 0.16f * nightWet) * totalTrail;
+                        c += envCol * (0.40f + 0.22f * nightWet) * totalTrail;
+
+                        float dropMask = saturate((head * activeFlow * (1.0f - 0.35f * wind) + smallDrop + microDrop * 0.85f) * wetBody);
+                        float glint0 = pow(saturate(1.0f - length(d0 + float2(radius0 * 0.22f, -radius0 * 0.26f)) / max(radius0 * 0.50f, 1e-4f)), 3.6f) * smallDrop;
+                        float glintM = pow(saturate(1.0f - length(dM + float2(radiusM * 0.20f, -radiusM * 0.24f)) / max(radiusM * 0.56f, 1e-4f)), 3.0f) * microDrop;
+                        float glint1 = pow(saturate(1.0f - length(float2(dx + headR * 0.20f, dy - headR * 0.24f)) / max(headR * 0.55f, 1e-4f)), 3.4f) * head;
+                        float lampBoost = 1.0f + 1.85f * nightWet * smoothstep(0.08f, 0.42f, luma(mip4));
+                        float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
+                        c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
+                        c += envCol * glint * 1.25f + float3(1.0f) * glint * 0.62f;
                     }
                 }
             }
@@ -1489,7 +1509,8 @@ static void carScript(void) {
             || gCfg.dryRoadRefl > 0 || gCfg.weatherTint > 0 || gCfg.dlssTemporal > 0
             || gCfg.envRefl > 0 || gCfg.heightFog > 0 || gCfg.skyZenith > 0 || gCfg.horizonGlow > 0 || gCfg.skyAmb > 0
             || gCfg.nightTrails > 0 || gCfg.roadSparkle > 0) {
-            float rain = gCfg.carAlways > 0.2f ? 1.0f : clampf(asF(*N0(0x96695E368AD855F3ULL)) * 1.6f, 0, 1);
+            float rawRain = asF(*N0(0x96695E368AD855F3ULL));
+            float rain = gCfg.carAlways > 0.2f ? 1.0f : (rawRain > 0.02f ? clampf(0.45f + rawRain * 1.8f, 0.0f, 1.0f) : 0.0f);
             wet += clampf(rain - wet, -dt / 14.0f, dt / 2.0f);        // ướt nhanh, khô hẳn sau khoảng 5 phút
             flow += clampf(rain - flow, -dt / 10.0f, dt / 2.5f);       // tạnh mưa: nước còn chảy thêm khoảng 30 giây
             flowT = fmodf(flowT + dt * (0.25f + 0.75f * flow), 3600.0f);   // càng ít mưa chảy càng chậm
@@ -1671,6 +1692,7 @@ static void applyPreset(int n) {
         gCfg.carHeadlightPool = 0.85f; gCfg.ssrtgi = 0.45f; gCfg.skyExposure = 0.96f; gCfg.groundContrast = 1.04f;
         gCfg.nightStars = 0.70f; gCfg.rainbow = 0.65f; gCfg.dashGlow = 0.60f; gCfg.cloudContrast = 0.45f;
         gCfg.sodiumFix = 0.50f; gCfg.waterDepthTint = 0.55f;
+        gCfg.carRain = 1.0f; gCfg.dropSize = 0.60f; gCfg.dropAmount = 0.80f; gCfg.dropSpeed = 0.90f;
         return;
     }
     if (n == 26) {   // Đời thực (Photoreal): trung tính như máy ảnh
