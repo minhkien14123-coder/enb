@@ -187,11 +187,14 @@ float mapFade(float2 uv, constant Params &p) {
     return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
 }
 
+// Toạ độ HUD: đổi uv sang "điểm chuẩn" theo chiều cao 1290. HUD co theo chiều cao màn hình,
+// nên đúng với mọi độ phân giải, mọi mức frame scaling và mọi tỉ lệ ngang.
+float2 hudPos(float2 uv, float aspect) { return float2(uv.x * aspect, uv.y) * 1290.0f; }
 // góc mini map: hình gốc + chỉnh màu (xem bước cuối). Viền ôm sát bản đồ và thanh máu / giáp
-// số đo theo ảnh chụp máy 2796x1290: trái 0.089, phải 0.207, trên 0.806, kéo xuống đáy
-float mapCore(float2 uv, constant Params &p) {
-    float2 out2 = max(max(float2(0.089f, 0.806f) - uv, uv - float2(0.207f, 1.0f)), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 0.006f, length(out2));
+float mapCore(float2 uv, float aspect) {
+    float2 at = hudPos(uv, aspect);
+    float2 out2 = max(max(float2(249.0f, 1040.0f) - at, at - float2(579.0f, 1290.0f)), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 8.0f, length(out2));
 }
 
 // góc mini map: 1 = không làm nét / tương phản cục bộ, chuyển rất rộng. Màu vẫn chỉnh như cả khung nên không tạo ô
@@ -381,7 +384,7 @@ float hudCalm(float2 uv) {
         float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
         float l0 = luma(t0), l1 = luma(t1), l2 = luma(t2), l3 = luma(t3), lm0 = luma(m0);
         float lmRaw = lm0;
-        float calm = hudCalm(uv);
+        float calm = hudCalm(float2(uv.x * aspect * (1290.0f / 2796.0f), uv.y));
         float3 nw = m0, ne = m0, sw = m0, se = m0;   // 4 góc chéo, đọc một lần cho cả 3 lớp DLSS
         bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || ((p.dlssTemporal * (1.0f - calm)) > 0.001f && p.historyOK != 0u);
         if (needDiag) {
@@ -998,7 +1001,9 @@ float hudCalm(float2 uv) {
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         bool topFace = nC.z >= max(nC.x, nC.y);
                         float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
-                        float wind = 0.0f;   // không giả gió theo tốc độ: giọt giữ nguyên khi xe chạy, không bị mờ mất
+                        float wind = 0.0f;
+                        // xe chạy thì ẩn giọt và vệt nước (vị trí giọt bị lệch nhịp nên trông như trượt), dừng lại thì hiện dần
+                        float still = 1.0f - smoothstep(0.0f, 0.35f, car.box[ci].bmax.w);
                         float scale = mix(11.0f, 24.0f, saturate(p.dropAmount));
                         float2 cell = carUV * scale;
                         float2 id0 = floor(cell);
@@ -1052,19 +1057,19 @@ float hudCalm(float2 uv) {
 
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
-                        float totalTrail = saturate(trail + patch);
+                        float totalTrail = saturate(trail + patch) * still;
                         c = mix(c, c * 0.92f + envCol * 0.06f, wetBody);   // lớp ướt mỏng phủ cả thân xe
                         c *= 1.0f - (0.22f + 0.16f * nightWet) * totalTrail;
                         c += envCol * (0.40f + 0.22f * nightWet) * totalTrail;
 
-                        float dropMask = saturate((head * activeFlow * (1.0f - 0.35f * wind) + smallDrop + microDrop * 0.85f) * wetBody);
+                        float dropMask = saturate((head * activeFlow * (1.0f - 0.35f * wind) + smallDrop + microDrop * 0.85f) * wetBody) * still;
                         float glint0 = pow(saturate(1.0f - length(d0 + float2(radius0 * 0.22f, -radius0 * 0.26f)) / max(radius0 * 0.50f, 1e-4f)), 3.6f) * smallDrop;
                         float glintM = pow(saturate(1.0f - length(dM + float2(radiusM * 0.20f, -radiusM * 0.24f)) / max(radiusM * 0.56f, 1e-4f)), 3.0f) * microDrop;
                         float glint1 = pow(saturate(1.0f - length(float2(dx + headR * 0.20f, dy - headR * 0.24f)) / max(headR * 0.55f, 1e-4f)), 3.4f) * head;
                         float solid = mix(0.35f, 1.0f, smoothstep(6.0f, 16.0f, 1.0f / (scaleM * pxM)));   // xa: đốm loé dịu lại
                         glint0 *= solid; glintM *= solid;
                         float lampBoost = 1.0f + 1.85f * nightWet * smoothstep(0.08f, 0.42f, luma(mip4));
-                        float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
+                        float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost) * still;
                         c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
                         c += envCol * glint * 1.25f + float3(1.0f) * glint * 0.62f;
                         break;   // mỗi pixel chỉ tính một xe
@@ -1402,9 +1407,22 @@ float hudCalm(float2 uv) {
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
         {   // bước cuối: trả lại hình gốc cho mini map và thanh máu / giáp
             float2 screen = (float2(gid) + 0.5f) * px;
-            float hud = mapCore(screen, p);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
+            float hud = mapCore(screen, aspect);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
+            // viền mảnh quanh mini map (nằm ngoài bản đồ): vá bằng 2 điểm sát bên. Số đo theo điểm chuẩn: trái 182, phải 790, trên 1012
+            float3 raw = src.read(gid).rgb;
+            float2 at = hudPos(screen, aspect);
+            float texel = 1290.0f * px.y;                        // 1 pixel thật = bao nhiêu điểm chuẩn
+            float lineW = max(4.0f, 1.6f * texel);                // độ phân giải thấp vẫn phủ đủ đường viền
+            float reach = max(6.0f, 2.6f * texel);
+            float onSide = step(min(abs(at.x - 182.5f), abs(at.x - 790.5f)), lineW) * step(1012.5f - lineW, at.y);
+            float onTop = step(abs(at.y - 1012.5f), lineW) * step(182.0f, at.x) * step(at.x, 791.0f);
+            if (onSide + onTop > 0.0f) {
+                float2 off = onSide > 0.0f ? float2(reach / (1290.0f * aspect), 0.0f) : float2(0.0f, reach / 1290.0f);
+                float3 fill = (src.sample(smp, screen - off, level(0.0f)).rgb + src.sample(smp, screen + off, level(0.0f)).rgb) * 0.5f;
+                if (abs(luma(raw - fill)) < 0.15f) { raw = fill; hud = 1.0f; }   // chữ / biểu tượng HUD đè lên thì giữ nguyên
+            }
             if (hud > 0.0f) {   // góc này chỉ chỉnh màu / ánh sáng theo từng điểm: không làm nét hay tương phản cục bộ nên không lộ khung
-                float3 h = src.read(gid).rgb * (p.exposure * p.autoExp);
+                float3 h = raw * (p.exposure * p.autoExp);
                 if (p.filmic > 0.0f) {
                     float3 lin = saturate(h) * saturate(h) * 0.6f;
                     float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
