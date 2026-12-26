@@ -192,6 +192,12 @@ float mapCore(float2 uv, constant Params &p) {
     return 0.0f;
 }
 
+// góc mini map: 1 = không làm nét / tương phản cục bộ, chuyển rất rộng. Màu vẫn chỉnh như cả khung nên không tạo ô
+float hudCalm(float2 uv) {
+    float2 out2 = max(float2(uv.x - 0.23f, 0.75f - uv.y), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 0.07f, length(out2));
+}
+
     float bayer4(uint2 g) {
         uint2 a = g & 1u; uint2 b = (g >> 1) & 1u;
         return float(((a.x ^ a.y) * 2u + a.y) * 4u + (b.x ^ b.y) * 2u + b.y) / 16.0f;
@@ -373,6 +379,7 @@ float mapCore(float2 uv, constant Params &p) {
         float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
         float l0 = luma(t0), l1 = luma(t1), l2 = luma(t2), l3 = luma(t3), lm0 = luma(m0);
         float lmRaw = lm0;
+        float calm = hudCalm(uv);
         float3 nw = m0, ne = m0, sw = m0, se = m0;   // 4 góc chéo, đọc một lần cho cả 3 lớp DLSS
         bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || (p.dlssTemporal > 0.001f && p.historyOK != 0u);
         if (needDiag) {
@@ -419,7 +426,7 @@ float mapCore(float2 uv, constant Params &p) {
             if (sc < best) { best = sc; along = (nw + se) * 0.5f; }
             sc = abs(lne - lm0) + abs(lsw - lm0);
             if (sc < best) { best = sc; along = (ne + sw) * 0.5f; }
-            edgeW = p.dlssEdge * smoothstep(0.06f, 0.18f, edgeR) * (1.0f - mapFade(uv, p));
+            edgeW = p.dlssEdge * smoothstep(0.06f, 0.18f, edgeR) * (1.0f - mapFade(uv, p)) * (1.0f - calm);
             float3 delta = (along - m0) * (0.6f * edgeW);
             c += delta;
             m0 += delta;
@@ -517,6 +524,7 @@ float mapCore(float2 uv, constant Params &p) {
         det *= 1.0f - 0.9f * p.fxaa * smoothstep(0.08f, 0.22f, edgeR);
         det *= 1.0f - 0.75f * skin;
         det *= 1.0f - 0.6f * edgeW;
+        det *= 1.0f - calm;
         c = clamp(c + det, min(lo, c) - room, max(hi, c) + room);
         // DLSS 5: dựng chi tiết 2 tầng (vân 1px và 3px), bỏ hạt li ti và mép gắt để không viền
         if (p.dlssSuperRes > 0.001f && !sky0) {
@@ -527,12 +535,12 @@ float mapCore(float2 uv, constant Params &p) {
             float g1 = smoothstep(0.006f, 0.025f, abs(d1)) * (1.0f - smoothstep(0.10f, 0.25f, abs(d1)));
             float g3 = smoothstep(0.008f, 0.030f, abs(d3)) * (1.0f - smoothstep(0.10f, 0.28f, abs(d3)));
             float add = clamp(d1 * g1 * 0.9f + d3 * g3 * 0.45f, -0.06f, 0.06f);
-            c += float3(add * p.dlssSuperRes * (1.0f - speck) * (1.0f - skin) * (1.0f - mapFade(uv, p)));
+            c += float3(add * p.dlssSuperRes * (1.0f - speck) * (1.0f - skin) * (1.0f - mapFade(uv, p)) * (1.0f - calm));
         }
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
             float around = luma(mip4);
-            c += float3(clamp((luma(base.rgb) - around) * p.clarity, -0.1f, 0.1f));
+            c += float3(clamp((luma(base.rgb) - around) * p.clarity, -0.1f, 0.1f) * (1.0f - calm));
         }
 
         // chi tiết bề mặt: làm rõ vân đường, gạch, lá (cỡ vài pixel, giữa độ nét và độ trong)
@@ -542,7 +550,7 @@ float mapCore(float2 uv, constant Params &p) {
                        + luma(src.sample(smp, uv + float2(o.x, -o.y), level(0.0f)).rgb) + luma(src.sample(smp, uv - float2(o.x, -o.y), level(0.0f)).rgb);
             float d = lm0 - wide * 0.25f;
             d *= (1.0f - speck) * smoothstep(0.008f, 0.028f, abs(d)) * (1.0f - smoothstep(0.08f, 0.28f, abs(d)));   // bỏ nhiễu và mép gắt
-            c += float3(d * p.detail * 0.8f * (1.0f - mapFade(uv, p)) * (1.0f - skin));
+            c += float3(d * p.detail * 0.8f * (1.0f - mapFade(uv, p)) * (1.0f - skin) * (1.0f - calm));
         }
 
         // da: mịn lại và thêm lớp tán xạ ấm dưới da
@@ -575,7 +583,7 @@ float mapCore(float2 uv, constant Params &p) {
             c += float3(0.045f, 0.065f, 0.008f) * (m * matLeaf * p.sunK * (1.0f - p.night) * smoothstep(0.15f, 0.5f, lm0)) * (1.0f - saturate(c));
             // nhựa đường / bê tông: lì và nổi hạt
             c *= 1.0f - clamp(d * 1.4f, 0.0f, 0.16f) * matStone * smoothstep(0.45f, 0.8f, lm0) * m;
-            c += float3(clamp((lm0 - (l0 + l1 + l2 + l3) * 0.25f) * 0.7f, -0.04f, 0.04f) * matStone * m);
+            c += float3(clamp((lm0 - (l0 + l1 + l2 + l3) * 0.25f) * 0.7f, -0.04f, 0.04f) * matStone * m * (1.0f - calm));
         }
 
         // hệ toạ độ camera; không có ScriptHookV thì tự dựng từ depth và coi camera nằm ngang
@@ -751,7 +759,7 @@ float mapCore(float2 uv, constant Params &p) {
             // bóng khe gạch / kẽ đá
             if (p.dlssMicroShadow > 0.001f && stone > 0.0f && L < 60.0f) {
                 float cavity = clamp((matLocal - lm0 - 0.012f) * 1.8f, 0.0f, 0.18f);
-                c *= 1.0f - cavity * p.dlssMicroShadow * stone * (1.0f - smoothstep(40.0f, 60.0f, L));
+                c *= 1.0f - cavity * p.dlssMicroShadow * (1.0f - calm) * stone * (1.0f - smoothstep(40.0f, 60.0f, L));
             }
             if (p.dlssMaterial > 0.001f && gloss > 0.0f && L < 60.0f) {   // viền Fresnel cho sơn xe, kính, nước
                 float fres = pow(1.0f - saturate(dot(-rd, N)), 4.0f);
@@ -1187,7 +1195,7 @@ float mapCore(float2 uv, constant Params &p) {
         // HDR cục bộ: nâng vùng khuất, dịu vùng chói theo độ sáng xung quanh
         if (p.localTone > 0.0f) {
             float around = luma(mip4);
-            float gain = 1.0f + p.localTone * (0.7f * (1.0f - smoothstep(0.0f, 0.5f, around)) - 0.25f * smoothstep(0.55f, 1.0f, around));
+            float gain = 1.0f + p.localTone * (1.0f - calm) * (0.7f * (1.0f - smoothstep(0.0f, 0.5f, around)) - 0.25f * smoothstep(0.55f, 1.0f, around));
             c *= mix(gain, 1.0f, smoothstep(0.7f, 1.0f, luma(c)));
         }
         // chỉnh riêng màu trời / cây / đỏ
