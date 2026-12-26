@@ -381,7 +381,7 @@ float hudCalm(float2 uv) {
         float lmRaw = lm0;
         float calm = hudCalm(uv);
         float3 nw = m0, ne = m0, sw = m0, se = m0;   // 4 góc chéo, đọc một lần cho cả 3 lớp DLSS
-        bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || (p.dlssTemporal > 0.001f && p.historyOK != 0u);
+        bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || ((p.dlssTemporal * (1.0f - calm)) > 0.001f && p.historyOK != 0u);
         if (needDiag) {
             nw = src.sample(smp, uv + float2(-px.x, -px.y), level(0.0f)).rgb;
             ne = src.sample(smp, uv + float2( px.x, -px.y), level(0.0f)).rgb;
@@ -389,9 +389,9 @@ float hudCalm(float2 uv) {
             se = src.sample(smp, uv + float2( px.x,  px.y), level(0.0f)).rgb;
         }
         // DLSS 5 (1): kìm điểm loé đơn lẻ TRƯỚC khi làm nét, để bước nét không khuếch đại lại
-        if (p.dlssFirefly > 0.001f) {
+        if ((p.dlssFirefly * (1.0f - calm)) > 0.001f) {
             float over = lm0 - max(max(l0, l1), max(l2, l3));
-            float k = p.dlssFirefly * smoothstep(0.025f, 0.14f, over) * (1.0f - mapFade(uv, p));
+            float k = (p.dlssFirefly * (1.0f - calm)) * smoothstep(0.025f, 0.14f, over) * (1.0f - mapFade(uv, p));
             if (k > 0.0f) {
                 float3 mean = (t0 + t1 + t2 + t3) * 0.25f;
                 c = mix(c, mean, k);
@@ -417,7 +417,7 @@ float hudCalm(float2 uv) {
         }
         // DLSS 5: khử răng cưa cạnh 8 hướng (4 trục). Chọn trục giống điểm giữa nhất nên dây mảnh không bị xoá
         float edgeW = 0.0f;
-        if (p.dlssEdge > 0.001f && edgeR > 0.05f) {
+        if ((p.dlssEdge * (1.0f - calm)) > 0.001f && edgeR > 0.05f) {
             float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se);
             float3 along = (t2 + t3) * 0.5f;
             float best = abs(l2 - lm0) + abs(l3 - lm0), sc = abs(l0 - lm0) + abs(l1 - lm0);
@@ -426,7 +426,7 @@ float hudCalm(float2 uv) {
             if (sc < best) { best = sc; along = (nw + se) * 0.5f; }
             sc = abs(lne - lm0) + abs(lsw - lm0);
             if (sc < best) { best = sc; along = (ne + sw) * 0.5f; }
-            edgeW = p.dlssEdge * smoothstep(0.06f, 0.18f, edgeR) * (1.0f - mapFade(uv, p)) * (1.0f - calm);
+            edgeW = (p.dlssEdge * (1.0f - calm)) * smoothstep(0.06f, 0.18f, edgeR) * (1.0f - mapFade(uv, p));
             float3 delta = (along - m0) * (0.6f * edgeW);
             c += delta;
             m0 += delta;
@@ -458,7 +458,7 @@ float hudCalm(float2 uv) {
                 if (all(prevUV >= float2(0.0f)) && all(prevUV <= float2(1.0f))) {
                     float3 hist = histIn.sample(smp, prevUV, level(0.0f)).rgb;
                     // dò 4 hướng ±2px, lấy điểm khớp màu nhất cho vật tự di chuyển
-                    if (p.dlssOpticalFlow > 0.001f) {
+                    if ((p.dlssOpticalFlow * (1.0f - calm)) > 0.001f) {
                         float3 bestH = hist;
                         float bestE = dot(abs(hist - m0), float3(0.333f)) - 0.01f;     // ưu tiên vị trí giữa khi ngang nhau
                         for (int i = 0; i < 4; ++i) {
@@ -467,7 +467,7 @@ float hudCalm(float2 uv) {
                             float e = dot(abs(h - m0), float3(0.333f));
                             if (e < bestE) { bestE = e; bestH = h; }
                         }
-                        hist = mix(hist, bestH, p.dlssOpticalFlow);
+                        hist = mix(hist, bestH, (p.dlssOpticalFlow * (1.0f - calm)));
                     }
                     float lumaDiff = abs(luma(hist) - lm0);                     // đo TRƯỚC khi kẹp màu
                     // đủ 9 điểm: chữ thập + 4 góc chéo đã đọc ở trên
@@ -478,7 +478,7 @@ float hudCalm(float2 uv) {
                     float3 boxLo = max(lo, mean - sigma);
                     float3 boxHi = max(min(hi, mean + sigma), boxLo);
                     hist = clamp(hist, boxLo, boxHi);
-                    float w = p.dlssTemporal * mix(0.80f, 0.35f, smoothstep(0.002f, 0.03f, length(vel)));
+                    float w = (p.dlssTemporal * (1.0f - calm)) * mix(0.80f, 0.35f, smoothstep(0.002f, 0.03f, length(vel)));
                     if (car.cam.x < 0.01f) w *= 0.5f;                           // không có chuyển động camera: trộn nhẹ thôi
                     w *= 1.0f - smoothstep(0.04f, 0.16f, lumaDiff);             // bị che / lộ đột ngột: bỏ lịch sử
                     if (p.lensDistort != 0.0f) w *= 1.0f - lensEdge;            // 4 góc ống kính: trộn ít lại
@@ -494,7 +494,7 @@ float hudCalm(float2 uv) {
 
         // DLSS 5: nhận da người (YCbCr) ở cảnh gần và trung
         float skin = 0.0f;
-        if (p.dlssSkin > 0.001f && p.hasDepth != 0u && !sky0) {
+        if ((p.dlssSkin * (1.0f - calm)) > 0.001f && p.hasDepth != 0u && !sky0) {
             float y = dot(m0, float3(0.299f, 0.587f, 0.114f));
             float cb = (m0.b - y) * 0.564f + 0.5f;
             float cr = (m0.r - y) * 0.713f + 0.5f;
@@ -502,7 +502,7 @@ float hudCalm(float2 uv) {
                  * smoothstep(0.525f, 0.55f, cr) * (1.0f - smoothstep(0.64f, 0.69f, cr))
                  * smoothstep(0.10f, 0.22f, y) * smoothstep(0.0f, 0.04f, m0.r - m0.g)
                  * (1.0f - smoothstep(15.0f, 30.0f, linDepth(z0, p)))
-                 * (1.0f - mapFade(uv, p)) * p.dlssSkin;
+                 * (1.0f - mapFade(uv, p)) * (p.dlssSkin * (1.0f - calm));
         }
         float3 avg = (t0 + t1 + t2 + t3) * 0.25f;
         float boost = max(p.sharpen - 1.0f, 0.0f);
@@ -527,7 +527,7 @@ float hudCalm(float2 uv) {
         det *= 1.0f - calm;
         c = clamp(c + det, min(lo, c) - room, max(hi, c) + room);
         // DLSS 5: dựng chi tiết 2 tầng (vân 1px và 3px), bỏ hạt li ti và mép gắt để không viền
-        if (p.dlssSuperRes > 0.001f && !sky0) {
+        if ((p.dlssSuperRes * (1.0f - calm)) > 0.001f && !sky0) {
             float2 o = px * 3.0f;
             float d1 = lm0 - (l0 + l1 + l2 + l3 + luma(nw) + luma(ne) + luma(sw) + luma(se)) * 0.125f;
             float d3 = lm0 - (luma(src.sample(smp, uv + o, level(0.0f)).rgb) + luma(src.sample(smp, uv - o, level(0.0f)).rgb)
@@ -535,7 +535,7 @@ float hudCalm(float2 uv) {
             float g1 = smoothstep(0.006f, 0.025f, abs(d1)) * (1.0f - smoothstep(0.10f, 0.25f, abs(d1)));
             float g3 = smoothstep(0.008f, 0.030f, abs(d3)) * (1.0f - smoothstep(0.10f, 0.28f, abs(d3)));
             float add = clamp(d1 * g1 * 0.9f + d3 * g3 * 0.45f, -0.06f, 0.06f);
-            c += float3(add * p.dlssSuperRes * (1.0f - speck) * (1.0f - skin) * (1.0f - mapFade(uv, p)) * (1.0f - calm));
+            c += float3(add * (p.dlssSuperRes * (1.0f - calm)) * (1.0f - speck) * (1.0f - skin) * (1.0f - mapFade(uv, p)));
         }
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
@@ -564,7 +564,7 @@ float hudCalm(float2 uv) {
         // DLSS 5 (2): phân 4 nhóm vật liệu theo màu + vân (nhựa đường còn được nhận thêm theo pháp tuyến ở dưới)
         float matGloss = 0.0f, matStone = 0.0f, matLeaf = 0.0f;
         float matLocal = lm0;
-        if ((p.dlssMaterial > 0.001f || p.dlssMicroShadow > 0.001f) && !sky0) {
+        if ((p.dlssMaterial > 0.001f || (p.dlssMicroShadow * (1.0f - calm)) > 0.001f) && !sky0) {
             float out1 = (1.0f - mapFade(uv, p)) * (1.0f - skin);               // nhóm 1 (da) xử lý riêng bên trên
             float chroma = max(m0.r, max(m0.g, m0.b)) - min(m0.r, min(m0.g, m0.b));
             matLeaf = saturate((m0.g - max(m0.r * 0.92f, m0.b)) * 9.0f) * out1;
@@ -572,8 +572,8 @@ float hudCalm(float2 uv) {
             matGloss = (1.0f - smoothstep(0.025f, 0.07f, edgeR)) * (1.0f - matLeaf) * (1.0f - matStone) * out1;
             matLocal = luma(src.sample(smp, uv, level(max(2.0f + bias, 1.0f))).rgb);
         }
-        if (p.dlssMaterial > 0.001f) {
-            float m = p.dlssMaterial;
+        if ((p.dlssMaterial * (1.0f - calm)) > 0.001f) {
+            float m = (p.dlssMaterial * (1.0f - calm));
             float d = clamp(lm0 - matLocal, -0.12f, 0.12f);
             // sơn xe / kính / kim loại: sâu tương phản
             c = mix(c, saturate(c) * saturate(c) * (3.0f - 2.0f * saturate(c)), 0.16f * m * matGloss);
@@ -615,7 +615,7 @@ float hudCalm(float2 uv) {
                 float a = smoothstep(40.0f, 450.0f, linDepth(z, p)) * p.air;
                 c = mix(c, c * float3(0.84f, 0.90f, 0.98f) + float3(0.06f, 0.09f, 0.14f) * (1.0f - 0.8f * p.night), a);
             }
-            if (p.ao > 0.0f || p.gi > 0.0f || p.dlssGI > 0.001f) {
+            if (p.ao > 0.0f || p.gi > 0.0f || (p.dlssGI * (1.0f - calm)) > 0.001f) {
                 // trộn 4x4 ô (đúng một chu kỳ nhiễu), chỉ lấy ô cùng độ sâu để bóng không lem qua viền đầu
                 int2 ms = int2(aoTex.get_width(), aoTex.get_height());
                 int2 at = int2(uv * float2(ms));
@@ -692,7 +692,7 @@ float hudCalm(float2 uv) {
             }
         }
         // pháp tuyến từ depth, dùng chung cho phản chiếu và ánh sáng vòm
-        if (p.hasDepth != 0u && !sky0 && (p.envRefl > 0.0f || p.skyAmb > 0.0f || p.roadSparkle > 0.0f || p.dryRoadRefl > 0.001f || p.dlssMaterial > 0.001f || p.dlssMicroShadow > 0.001f || p.dlssGI > 0.001f)) {
+        if (p.hasDepth != 0u && !sky0 && (p.envRefl > 0.0f || p.skyAmb > 0.0f || p.roadSparkle > 0.0f || p.dryRoadRefl > 0.001f || p.dlssMaterial > 0.001f || p.dlssMicroShadow > 0.001f || (p.dlssGI * (1.0f - calm)) > 0.001f)) {
             float L = linDepth(z0, p);
             float2 o = px * 2.0f;
             float Lr = linDepth(rawDepth(dep, uv + float2(o.x, 0.0f), p), p), Ll = linDepth(rawDepth(dep, uv - float2(o.x, 0.0f), p), p);
@@ -716,8 +716,8 @@ float hudCalm(float2 uv) {
                 c += float3(1.0f, 0.93f, 0.8f) * (flat1 * speck * saturate(lamp + noon) * p.roadSparkle * 0.6f * (1.0f - smoothstep(18.0f, 30.0f, L))) * (1.0f - saturate(c));
             }
             // DLSS 5 (3): màu ánh sáng hắt theo hướng mặt: ngửa lên nhận trời, úp xuống nhận mặt đường
-            if (p.dlssGI > 0.001f) {
-                float fadeGI = p.dlssGI * aoOpen * (1.0f - smoothstep(60.0f, 120.0f, L));
+            if ((p.dlssGI * (1.0f - calm)) > 0.001f) {
+                float fadeGI = (p.dlssGI * (1.0f - calm)) * aoOpen * (1.0f - smoothstep(60.0f, 120.0f, L));
                 if (fadeGI > 0.001f) {
                     float3 skyL = src.sample(smp, float2(0.5f, 0.06f), level(max(7.0f + bias, 1.0f))).rgb;
                     float3 gndL = src.sample(smp, float2(0.5f, 0.88f), level(max(6.0f + bias, 1.0f))).rgb;
@@ -757,15 +757,15 @@ float hudCalm(float2 uv) {
             float stone = max(matStone, ground * (1.0f - matLeaf) * (1.0f - skin) * (1.0f - mapFade(uv, p)));
             float gloss = matGloss * (1.0f - ground);
             // bóng khe gạch / kẽ đá
-            if (p.dlssMicroShadow > 0.001f && stone > 0.0f && L < 60.0f) {
+            if ((p.dlssMicroShadow * (1.0f - calm)) > 0.001f && stone > 0.0f && L < 60.0f) {
                 float cavity = clamp((matLocal - lm0 - 0.012f) * 1.8f, 0.0f, 0.18f);
-                c *= 1.0f - cavity * p.dlssMicroShadow * (1.0f - calm) * stone * (1.0f - smoothstep(40.0f, 60.0f, L));
+                c *= 1.0f - cavity * (p.dlssMicroShadow * (1.0f - calm)) * stone * (1.0f - smoothstep(40.0f, 60.0f, L));
             }
-            if (p.dlssMaterial > 0.001f && gloss > 0.0f && L < 60.0f) {   // viền Fresnel cho sơn xe, kính, nước
+            if ((p.dlssMaterial * (1.0f - calm)) > 0.001f && gloss > 0.0f && L < 60.0f) {   // viền Fresnel cho sơn xe, kính, nước
                 float fres = pow(1.0f - saturate(dot(-rd, N)), 4.0f);
                 if (fres > 0.01f) {
                     float3 env = src.sample(smp, float2(uv.x, 0.12f), level(max(4.0f + bias, 1.0f))).rgb;
-                    c += env * (fres * gloss * p.dlssMaterial * 0.22f * (1.0f - 0.6f * p.night)) * (1.0f - saturate(c));
+                    c += env * (fres * gloss * (p.dlssMaterial * (1.0f - calm)) * 0.22f * (1.0f - 0.6f * p.night)) * (1.0f - saturate(c));
                 }
             }
             // đường khô: nhìn càng là là mặt đường càng phản mờ trời / đèn phố
@@ -1149,7 +1149,7 @@ float hudCalm(float2 uv) {
         }
 
         // tone AgX rút gọn: vùng cháy sáng chuyển màu mượt
-        float agxAmt = max(p.agx, 0.3f * p.dlssGI);   // ánh sáng nảy của DLSS 5 cần vai cong mềm
+        float agxAmt = max(p.agx, 0.3f * (p.dlssGI * (1.0f - calm)));   // ánh sáng nảy của DLSS 5 cần vai cong mềm
         if (agxAmt > 0.0f) {
             float3 al = pow(max(c, float3(1e-4f)), float3(2.2f));
             float3 x = saturate((log2(al) + 12.47f) / 16.5f);
