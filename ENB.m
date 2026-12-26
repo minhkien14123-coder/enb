@@ -1,3 +1,4 @@
+// ENB.m v39: xe chạy thì gió quét sạch hạt đọng, chỉ còn nước chảy ra sau (hết trượt lên).
 // ENB.m v38: nước trên xe đang chạy bị gió tạt ra sau, tính riêng cho từng xe.
 // ENB.m v37: đang chạy thì nước mặt trên chảy về đuôi xe; làm mềm viền vùng mini map.
 // ENB.m v36: sửa bảng nhớ vị trí xe bị ghi đè (giọt mưa trượt khi xe chạy).
@@ -642,17 +643,25 @@ float mapFade(float2 uv, constant Params &p) {
                 float4 run = float4(0.0f);
                 if (blow < 0.999f) run = runner(flow, tm * (top ? 0.7f : 1.0f) * p.dropSpeed, fw, runScale, thr);
                 if (blow > 0.001f) {
-                    // gió tạt: mặt trên chảy về đuôi xe, hông xe chảy xéo ra sau; vệt kéo dài hơn
+                    // gió tạt: mặt trên chảy về đuôi xe, hông xe chảy xéo ra sau.
+                    // cộng thêm dòng trôi (flowV) luôn hướng ra sau, nhanh hơn độ lệch vị trí xe, để nước không bao giờ trông như leo lên
                     float2 wind = flow;
-                    if (top) wind = float2(Q.x + 0.006f * sin(Q.y * 23.0f), Q.y * 0.55f);
-                    else if (an.x > an.y) wind = float2(Q.y * 0.6f - Q.z * 0.8f, (Q.z * 0.6f + Q.y * 0.8f) * 0.65f);
-                    float4 gust = runner(wind, car.rain.w * p.dropSpeed, fw, runScale * 0.8f, thr);
+                    float flowV = 0.06f;
+                    if (top) { wind = float2(Q.x + 0.006f * sin(Q.y * 23.0f), Q.y * 0.55f); flowV = 0.60f; }
+                    else if (an.x > an.y) { wind = float2(Q.y * 0.6f - Q.z * 0.8f, (Q.z * 0.6f + Q.y * 0.8f) * 0.65f); flowV = 0.60f; }
+                    wind.y += fmod(car.rain.w * p.dropSpeed * flowV, 300.0f);
+                    float wthr = thr - 0.12f;                          // dày hơn vì hạt đọng đã bị quét đi
+                    float4 gust = runner(wind, car.rain.w * p.dropSpeed, fw, runScale * 0.8f, wthr);
+                    float4 g2 = runner(wind * float2(1.0f, 0.8f) + float2(0.0225f, 0.17f), car.rain.w * p.dropSpeed * 1.3f, fw, runScale * 0.55f, wthr);
+                    float wide = max(gust.w, g2.w);
+                    if (g2.z > gust.z) gust = g2;
                     float a = run.z * (1.0f - blow), b = gust.z * blow;
-                    float trail = max(run.w * (1.0f - blow), gust.w * blow);
+                    float trail = max(run.w * (1.0f - blow), wide * blow);
                     run = float4(b > a ? gust.xy : run.xy, max(a, b), trail);
                 }
                 float wetFilm = run.w;
                 dr.z *= 1.0f - 0.85f * wetFilm;                    // giọt chảy quét mất giọt nhỏ trên đường đi
+                dr.z *= 1.0f - blow;                               // đang chạy: gió thổi bay hạt đọng (dừng xe thì đọng lại)
                 bool running = run.z > 0.18f;
                 if (running) dr = run.xyz;
                 float k = m * p.carRain * smoothstep(0.0f, 0.3f, wetness);
@@ -662,7 +671,7 @@ float mapFade(float2 uv, constant Params &p) {
                 c += max(c - around, float3(0.0f)) * (0.45f * k);
                 if (fw < 0.004f && dr.z < 0.99f) {                                 // ở gần: mỗi giọt đổ bóng xuống sơn
                     float sh = dropCell(sq + float2(-0.0025f, 0.0048f), still, fw, amount, szK, false).z;
-                    c *= 1.0f - 0.34f * k * sh * (1.0f - saturate(dr.z));
+                    c *= 1.0f - 0.34f * k * sh * (1.0f - saturate(dr.z)) * (1.0f - blow);
                 }
                 // màng nước loang: làm nhoè lượn sóng cảnh phản chiếu, hơi sẫm và bóng
                 if (wetFilm > 0.01f) {
@@ -994,8 +1003,8 @@ static void carScript(void) {
                 }
                 if (!seen) { prev[pi].speed = 0; prev[pi].wind = 0; }
                 else if (dt > 0.001f) prev[pi].speed += (sqrtf(mv.x * mv.x + mv.y * mv.y + mv.z * mv.z) / dt - prev[pi].speed) * fminf(dt * 4.0f, 1.0f);
-                float target = prev[pi].speed > 4.0f ? 1.0f : prev[pi].speed < 1.5f ? 0.0f : (prev[pi].wind > 0.5f ? 1.0f : 0.0f);
-                prev[pi].wind += clampf(target - prev[pi].wind, -dt * 0.8f, dt * 0.8f);   // chuyển dần, không giật
+                float target = prev[pi].speed > 3.0f ? 1.0f : prev[pi].speed < 1.0f ? 0.0f : (prev[pi].wind > 0.5f ? 1.0f : 0.0f);
+                prev[pi].wind += clampf(target - prev[pi].wind, -dt * 0.8f, dt * 1.6f);   // chuyển dần, không giật
                 b->bmax[3] = prev[pi].wind;
                 prev[pi].veh = veh; prev[pi].pos = now_pos; prev[pi].at = now;
                 V3 ax[3] = { r, f, u };
