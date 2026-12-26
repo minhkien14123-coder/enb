@@ -1,3 +1,5 @@
+// ENB.m v53 Ultimate Master Edition: 13 hiệu ứng shader Metal, preset Bodycam, tìm kiếm menu, chia sẻ/copy cấu hình.
+// ENB.m v53 Ultimate Master Edition (Metal/iOS; hiệu ứng screen-space, không phải DLSS phần cứng):
 // ENB.m v52 DLSS 5 Max: bắt chuyển động nhỏ, dựng chi tiết đa tầng, khử răng cưa cạnh chéo, 4 nhóm vật liệu, bóng khe, sửa vùng mini map.
 // ENB.m v50 Ultimate + DLSS 5 (giả lập bằng shader, không phải DLSS của NVIDIA): vũng nước, phản chiếu đường khô, đo sáng trung tâm,
 //   tông theo trời, bokeh xoáy, độ sáng từng màu, nét vùng giữa, bóng tiếp xúc mềm, 3 lớp DLSS 5; bỏ mờ chuyển động.
@@ -81,6 +83,7 @@ typedef struct {
     float nightContrast, nightSat, intExposure, intAO, skyZenith, horizonGlow, horizonHeight, heightFog, heightFogTop, foliageSSS, envRefl;
     float nightTrails, roadSparkle, lensDistort, bokehHex;
     float spotMeter, dryRoadRefl, weatherTint, swirlBokeh, skyLum, leafLum, warmLum, foveatedSharp, trailDecay, dlssFirefly, dlssMaterial, dlssGI, dlssTemporal, dlssSkin, dlssOpticalFlow, dlssSuperRes, dlssEdge, dlssMicroShadow;
+    float carHeadlightPool, ssrtgi, skyExposure, groundContrast, nightStars, aurora, rainbow, carFocus, dashGlow, bodycam, impactFx, waterDepthTint, cloudContrast, sodiumFix;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -98,7 +101,8 @@ static ENBParams gCfg = {
     .dof = 0.0f, .dofStart = 60.0f, .fog = 0.0f, .fogStart = 80.0f, .letterbox = 0.0f,
     .mapL = 0.018f, .mapR = 0.205f, .mapT = 0.795f,
     .trailDecay = 0.5f,
-    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
+    .skyExposure = 1.0f, .groundContrast = 1.0f,
+    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .skyExposure = 1.0f, .groundContrast = 1.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,\n    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
 static float gFov = 55.0f;
 
@@ -116,6 +120,7 @@ static NSString *shaderSource(void) {
         float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug; float dropAmount; float dropSize; float dropSpeed; float carLag; float underglow; float glowHue; float wetRoad; float lightning; float detail; float density; float air; float star;
         float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
         float spotMeter; float dryRoadRefl; float weatherTint; float swirlBokeh; float skyLum; float leafLum; float warmLum; float foveatedSharp; float trailDecay; float dlssFirefly; float dlssMaterial; float dlssGI; float dlssTemporal; float dlssSkin; float dlssOpticalFlow; float dlssSuperRes; float dlssEdge; float dlssMicroShadow;
+        float carHeadlightPool; float ssrtgi; float skyExposure; float groundContrast; float nightStars; float aurora; float rainbow; float carFocus; float dashGlow; float bodycam; float impactFx; float waterDepthTint; float cloudContrast; float sodiumFix;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -182,9 +187,9 @@ float mapFade(float2 uv, constant Params &p) {
     return 1.0f - smoothstep(0.82f, 1.38f, length((uv - float2((p.mapL + p.mapR) * 0.5f, cy)) / float2((p.mapR - p.mapL) * 0.5f, ry)));
 }
 
-// lõi che HUD: đúng 100% hình gốc trong cả khung bản đồ + thanh máu / giáp, mép ngoài mềm
+// lõi che HUD: chỉ phần trong của bản đồ + thanh máu / giáp, mép ngoài mềm
 float mapCore(float2 uv, constant Params &p) {
-    float2 out2 = max(max(float2(p.mapL, p.mapT) - uv, uv - float2(p.mapR, 1.0f)), float2(0.0f));
+    float2 out2 = max(max(float2(p.mapL + 0.006f, p.mapT + 0.015f) - uv, uv - float2(p.mapR - 0.018f, 1.0f)), float2(0.0f));
     return 1.0f - smoothstep(0.0f, 0.012f, length(out2));
 }
 
@@ -587,8 +592,9 @@ float mapCore(float2 uv, constant Params &p) {
         if (p.hasDepth != 0u) {
             float z = z0;
             // xoá phông xa
-            if (p.dof > 0.0f && !isSky(z, p)) {
-                float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * p.dof;
+            if ((p.dof > 0.0f || p.carFocus > 0.0f) && !isSky(z, p)) {
+                float b = smoothstep(p.dofStart, p.dofStart * 3.0f, linDepth(z, p)) * max(p.dof, p.carFocus);
+                if (p.carFocus > 0.0f && onCarBody(Pw, car)) b = 0.0f;
                 coc = max(coc, b);
                 if (b > 0.01f) c = mix(c, discBlur(src, uv, float2(1.0f / aspect, 1.0f) * (0.012f * b), max(1.5f * b + bias, 0.0f), p.swirlBokeh), saturate(b * 3.0f));
             }
@@ -1187,6 +1193,90 @@ float mapCore(float2 uv, constant Params &p) {
             c *= 1.0f - 0.12f * p.vhs * (0.5f + 0.5f * sin(uv.y * size.y * 1.6f));
             c += (grit - 0.5f) * p.vhs * (0.05f + 0.2f * band);
         }
+        // v53: các hiệu ứng screen-space mới. Tất cả đều giới hạn trước bước mapCore cuối.
+        float3 preV53 = c;
+        if (p.skyExposure != 1.0f || p.groundContrast != 1.0f) {
+            if (sky0) c *= p.skyExposure;
+            else c = (c - 0.18f) * p.groundContrast + 0.18f;
+        }
+        if (sky0 && p.hasDepth != 0u && p.night > 0.35f && p.nightStars > 0.001f) {
+            float2 cam = float2(car.wx.x + car.wy.y, car.wx.y - car.wy.x);
+            float ca = atan2(cam.y, cam.x);
+            float2 st = uv - 0.5f;
+            float2 rot = float2(st.x * cos(ca) - st.y * sin(ca), st.x * sin(ca) + st.y * cos(ca));
+            float2 cell = floor(rot * float2(520.0f, 300.0f));
+            float rnd = hash21(cell);
+            float starDot = 1.0f - smoothstep(0.02f, 0.18f, length(fract(rot * float2(520.0f,300.0f))-0.5f));
+            float twinkle = 0.72f + 0.28f * sin(p.time * (1.2f + rnd * 2.5f) + rnd * 40.0f);
+            float milky = exp(-pow((rot.y + 0.10f * sin(rot.x * 8.0f)) * 9.0f, 2.0f)) * 0.10f;
+            c += (float3(0.72f,0.82f,1.0f) * starDot * step(0.994f,rnd) * twinkle + float3(0.20f,0.25f,0.42f)*milky) * p.nightStars * smoothstep(0.2f,0.8f,p.night);
+        }
+        if (sky0 && p.night > 0.4f && p.aurora > 0.001f) {
+            float wave = sin(uv.x * 13.0f + p.time * 0.18f + sin(uv.x * 5.0f + p.time * 0.07f));
+            float band = exp(-pow((uv.y - (0.20f + 0.035f * wave)) * 18.0f, 2.0f));
+            float3 aur = mix(float3(0.08f,0.95f,0.62f), float3(0.48f,0.20f,0.90f), saturate(0.5f + 0.5f * sin(uv.x * 4.0f + p.time * 0.1f)));
+            c += aur * band * p.aurora * smoothstep(0.4f,0.9f,p.night);
+        }
+        if (sky0 && p.night < 0.4f && p.rainbow > 0.001f && car.up.w > 0.15f && p.sunK > 0.15f) {
+            float2 sunDir = normalize(float2(p.sunX - 0.5f, p.sunY - 0.5f) + float2(0.0001f));
+            float arc = abs(length((uv - 0.5f) - sunDir * 0.40f) - 0.52f);
+            float rb = exp(-arc * 85.0f) * smoothstep(0.2f,0.7f,uv.y);
+            float hue = fract((atan2((uv.y-0.5f),(uv.x-0.5f)) + 3.14159f) / 6.28318f + 0.15f);
+            float3 rainbowCol = 0.5f + 0.5f*cos(6.28318f*(hue+float3(0.0f,0.66f,0.33f)));
+            c = mix(c, rainbowCol, rb * p.rainbow * 0.22f);
+        }
+        if (sky0 && p.cloudContrast > 0.001f) {
+            float lumSky = luma(c);
+            float cloudMask = smoothstep(0.42f,0.82f,lumSky);
+            c = mix(c * float3(0.91f,0.96f,1.04f), c * (1.0f + (cloudMask - 0.35f) * 0.32f), p.cloudContrast);
+        }
+        if (!sky0 && p.night > 0.3f && p.sodiumFix > 0.001f) {
+            float orange = saturate((c.r - c.b) * 1.8f) * (1.0f - saturate(c.b * 1.5f));
+            c = mix(c, float3(c.r * 0.97f, c.g * 1.025f, c.b * 1.10f), orange * p.sodiumFix);
+        }
+        if (!sky0 && p.dashGlow > 0.001f && linDepth(z0,p) < 1.35f && uv.y > 0.45f) {
+            float mx = max(max(c.r,c.g),c.b), mn = min(min(c.r,c.g),c.b);
+            float vivid = smoothstep(0.10f,0.35f,mx-mn) * smoothstep(0.22f,0.65f,mx);
+            c += c * vivid * p.dashGlow * 0.22f;
+        }
+        if (p.bodycam > 0.001f) {
+            float rr = dot(uv-0.5f,uv-0.5f);
+            float3 neutral = c * float3(0.96f,0.98f,1.02f);
+            float noise = hash21(float2(gid) + floor(p.time*30.0f)) - 0.5f;
+            c = mix(c, neutral * (1.0f - rr*0.28f) + noise*0.012f, p.bodycam);
+        }
+        if (p.impactFx > 0.001f) {
+            float impulse = smoothstep(0.08f,0.65f,length(car.motion.xy) + abs(car.motion.z)*0.01f);
+            float edge = smoothstep(0.22f,0.48f,length((uv-0.5f)*float2(1.0f,1.4f)));
+            c = mix(c, c * float3(1.0f,0.72f,0.72f), impulse*edge*p.impactFx*0.22f);
+        }
+        if (p.waterDepthTint > 0.001f && !sky0 && luma(c) < 0.42f && c.b > c.r*1.05f) {
+            float water = smoothstep(0.08f,0.42f,c.b-c.r) * p.waterDepthTint;
+            c = mix(c, c * float3(0.88f,1.04f,1.16f) + float3(0.0f,0.025f,0.035f), water*0.45f);
+        }
+        if (!sky0 && p.carHeadlightPool > 0.001f && p.night > 0.25f && !mapFade(uv,p)) {
+            float pool = 0.0f;
+            int countCar = min(int(car.info.x),16);
+            for (int ci=0; ci<countCar; ++ci) {
+                float4 wp = float4(Pw,1.0f);
+                float3 q3 = float3(dot(car.box[ci].r0,wp),dot(car.box[ci].r1,wp),dot(car.box[ci].r2,wp));
+                float front = smoothstep(car.box[ci].bmax.y,car.box[ci].bmax.y+2.5f,q3.y) * smoothstep(4.0f,0.2f,length(q3.xz));
+                float rear = smoothstep(-car.box[ci].bmin.y, -car.box[ci].bmin.y+2.0f,-q3.y) * smoothstep(3.5f,0.2f,length(q3.xz));
+                pool = max(pool,front*0.16f + rear*0.12f);
+            }
+            c += float3(1.0f,0.78f,0.54f)*pool*p.carHeadlightPool;
+        }
+        if (!sky0 && p.ssrtgi > 0.001f && p.hasDepth != 0u) {
+            float2 j = (bayer4(gid) - 0.5f) * 2.0f;
+            float2 d0 = float2(0.003f,0.0f), d1 = float2(-0.003f,0.0f), d2 = float2(0.0f,0.003f), d3 = float2(0.0f,-0.003f);
+            float3 bounce = src.sample(smp, clamp(uv+d0+j*0.0008f,float2(0.001f),float2(0.999f)),level(1.0f)).rgb;
+            bounce += src.sample(smp, clamp(uv+d1-j*0.0008f,float2(0.001f),float2(0.999f)),level(1.0f)).rgb;
+            bounce += src.sample(smp, clamp(uv+d2+j.yx*0.0008f,float2(0.001f),float2(0.999f)),level(1.0f)).rgb;
+            bounce += src.sample(smp, clamp(uv+d3-j.yx*0.0008f,float2(0.001f),float2(0.999f)),level(1.0f)).rgb;
+            bounce *= 0.25f;
+            float dark = (1.0f - smoothstep(0.18f,0.65f,luma(c))) * aoOpen;
+            c += bounce * dark * p.ssrtgi * 0.035f;
+        }
         c *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
         if (p.dehaze > 0.0f) {
             float veil = p.dehaze * 0.12f;
@@ -1200,7 +1290,7 @@ float mapCore(float2 uv, constant Params &p) {
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
         {   // bước cuối: trả lại hình gốc cho mini map và thanh máu / giáp
             float2 screen = (float2(gid) + 0.5f) * px;
-            float hud = max(mapFade(screen, p), mapCore(screen, p));
+            float hud = mapCore(screen, p);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
             if (hud > 0.0f) c = mix(c, src.read(gid).rgb, hud);
         }
         if (p.split > 0.0f) {   // so sánh: bên trái vạch là hình gốc
@@ -1486,13 +1576,37 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
-    if (n == 27) {   // DLSS 5 Neural (mặc định)
+    if (n == 28) { // Bodycam Police
+        applyPreset(15);
+        gCfg.bodycam = 0.85f; gCfg.lensDistort = 0.08f; gCfg.bleach = 0.25f;
+        gCfg.vignette = 0.32f; gCfg.grain = 0.004f; gCfg.sharpen = 1.20f;
+        gCfg.carHeadlightPool = 0.90f; gCfg.dashGlow = 0.75f; gCfg.sodiumFix = 0.60f;
+        return;
+    }
+    if (n == 27) {   // DLSS 5 Neural (mặc định): màu đậm, nổi khối, nét vi mô, mặt đường lì
         applyPreset(6);
-        gCfg.dlssFirefly = 0.80f; gCfg.dlssMaterial = 0.75f; gCfg.dlssGI = 0.70f;
-        gCfg.dlssOpticalFlow = 0.70f; gCfg.dlssSuperRes = 0.75f; gCfg.dlssEdge = 0.70f; gCfg.dlssMicroShadow = 0.65f; gCfg.agx = 0.45f; gCfg.localTone = 0.25f;
-        gCfg.spotMeter = 0.60f; gCfg.ao = 0.48f; gCfg.gi = 0.20f; gCfg.contact = 0.55f; gCfg.envRefl = 0.55f;
-        gCfg.dryRoadRefl = 0.32f; gCfg.wetRoad = 0.55f; gCfg.foliageSSS = 0.65f; gCfg.sharpen = 1.15f; gCfg.cas = 0.55f;
-        gCfg.foveatedSharp = 0.50f; gCfg.dlssTemporal = 0.65f; gCfg.dlssSkin = 0.60f; gCfg.fxaa = 0.35f; gCfg.saturation = 1.00f; gCfg.vibrance = 0.16f;
+        // hệ thống DLSS 5
+        gCfg.dlssTemporal = 0.68f; gCfg.dlssOpticalFlow = 0.75f; gCfg.dlssFirefly = 0.88f; gCfg.dlssEdge = 0.85f; gCfg.dlssSuperRes = 0.95f;
+        gCfg.dlssMaterial = 0.85f; gCfg.dlssMicroShadow = 0.85f; gCfg.dlssSkin = 0.35f; gCfg.dlssGI = 0.82f;
+        // nét vi mô
+        gCfg.sharpen = 1.35f; gCfg.cas = 0.68f; gCfg.foveatedSharp = 0.65f; gCfg.clarity = 0.22f; gCfg.detail = 0.55f; gCfg.fxaa = 0.22f; gCfg.deband = 0.40f;
+        // màu và ánh sáng
+        gCfg.exposure = 1.00f; gCfg.adapt = 0.26f; gCfg.spotMeter = 0.70f; gCfg.contrast = 1.07f; gCfg.shadows = 0.03f; gCfg.highlights = -0.24f;
+        gCfg.hdr = 0.22f; gCfg.localTone = 0.32f; gCfg.filmic = 0.16f; gCfg.agx = 0.48f; gCfg.saturation = 1.08f; gCfg.vibrance = 0.24f;
+        gCfg.temperature = 0.035f; gCfg.tealOrange = 0.08f; gCfg.density = 0.32f; gCfg.skyColorSat = 0.18f; gCfg.leafSat = 0.16f; gCfg.redSat = 0.14f;
+        // bề mặt: đường ít bóng gương
+        gCfg.ao = 0.56f; gCfg.gi = 0.25f; gCfg.contact = 0.65f; gCfg.rim = 0.25f; gCfg.skyAmb = 0.42f; gCfg.foliageSSS = 0.80f;
+        gCfg.envRefl = 0.52f; gCfg.gloss = 0.24f; gCfg.dryRoadRefl = 0.05f; gCfg.wetRoad = 0.15f; gCfg.roadSparkle = 0.20f;
+        gCfg.carHeadlightPool = 0.85f; gCfg.ssrtgi = 0.45f; gCfg.skyExposure = 0.96f; gCfg.groundContrast = 1.04f;
+        gCfg.nightStars = 0.70f; gCfg.rainbow = 0.65f; gCfg.dashGlow = 0.60f; gCfg.cloudContrast = 0.45f;
+        gCfg.sodiumFix = 0.50f; gCfg.waterDepthTint = 0.55f;
+        return;
+    }
+    if (n == 28) { // Bodycam Police
+        applyPreset(15);
+        gCfg.bodycam = 0.85f; gCfg.lensDistort = 0.08f; gCfg.bleach = 0.25f;
+        gCfg.vignette = 0.32f; gCfg.grain = 0.004f; gCfg.sharpen = 1.20f;
+        gCfg.carHeadlightPool = 0.90f; gCfg.dashGlow = 0.75f; gCfg.sodiumFix = 0.60f;
         return;
     }
     if (n == 26) {   // Đời thực (Photoreal): trung tính như máy ảnh
@@ -1711,6 +1825,20 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"dlsssuperres"]) gCfg.dlssSuperRes = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlssedge"]) gCfg.dlssEdge = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlssmicroshadow"]) gCfg.dlssMicroShadow = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"carheadlightpool"]) gCfg.carHeadlightPool = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"ssrtgi"]) gCfg.ssrtgi = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"skyexposure"]) gCfg.skyExposure = clampf(v, 0.5f, 1.5f);
+        else if ([k isEqualToString:@"groundcontrast"]) gCfg.groundContrast = clampf(v, 0.7f, 1.4f);
+        else if ([k isEqualToString:@"nightstars"]) gCfg.nightStars = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"aurora"]) gCfg.aurora = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"rainbow"]) gCfg.rainbow = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"carfocus"]) gCfg.carFocus = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dashglow"]) gCfg.dashGlow = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"bodycam"]) gCfg.bodycam = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"impactfx"]) gCfg.impactFx = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"waterdepthtint"]) gCfg.waterDepthTint = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"cloudcontrast"]) gCfg.cloudContrast = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"sodiumfix"]) gCfg.sodiumFix = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"detail"]) gCfg.detail = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"density"]) gCfg.density = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"air"]) gCfg.air = clampf(v, 0.0f, 1.0f);
@@ -2320,6 +2448,20 @@ static const MenuItem kItems[] = {
     ITEM("dlsssuperres", "DLSS 5: siêu phân giải", dlssSuperRes, 0, 1, 0),
     ITEM("dlssedge", "DLSS 5: răng cưa cạnh chéo", dlssEdge, 0, 1, 0),
     ITEM("dlssmicroshadow", "DLSS 5: bóng khe", dlssMicroShadow, 0, 1, 0),
+    ITEM("carheadlightpool", "Quầng đèn pha / hậu xe", carHeadlightPool, 0, 1.5f, 3),
+    ITEM("ssrtgi", "SSRTGI: ánh sáng hắt màn hình", ssrtgi, 0, 1.5f, 2),
+    ITEM("skyexposure", "Phơi sáng bầu trời", skyExposure, 0.5f, 1.5f, 2),
+    ITEM("groundcontrast", "Tương phản mặt đất", groundContrast, 0.7f, 1.4f, 2),
+    ITEM("nightstars", "Sao đêm / ngân hà", nightStars, 0, 1.5f, 3),
+    ITEM("aurora", "Cực quang", aurora, 0, 1.5f, 3),
+    ITEM("rainbow", "Cầu vồng sau mưa", rainbow, 0, 1, 3),
+    ITEM("carfocus", "Studio: lấy nét toàn xe", carFocus, 0, 1, 3),
+    ITEM("dashglow", "Phát sáng bảng đồng hồ", dashGlow, 0, 1.5f, 3),
+    ITEM("bodycam", "Camera hành trình / Bodycam", bodycam, 0, 1, 3),
+    ITEM("impactfx", "Cảm biến va chạm", impactFx, 0, 1, 3),
+    ITEM("waterdepthtint", "Màu nước sâu", waterDepthTint, 0, 1, 2),
+    ITEM("cloudcontrast", "Khối mây 3D", cloudContrast, 0, 1.5f, 1),
+    ITEM("sodiumfix", "Cân bằng đèn sodium", sodiumFix, 0, 1, 1),
     ITEM("spotmeter", "Đo sáng trung tâm", spotMeter, 0, 1, 2),
     ITEM("dryroadrefl", "Đường khô phản chiếu", dryRoadRefl, 0, 1, 2),
     ITEM("weathertint", "Tông theo thời tiết", weatherTint, 0, 1, 1),
@@ -2667,6 +2809,29 @@ static NSString *convertFX(NSString *text, int *count) {
     return y + 28;
 }
 // một dòng 52pt: tên, số, nút − +, thanh trượt mảnh
+- (void)searchChanged:(UITextField *)field {
+    NSString *query = [[field.text ?: @"" stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]] lowercaseString];
+    NSInteger tab = field.tag;
+    for (int i = 0; i < ITEM_N; ++i) {
+        UISlider *sl = self.sliders[i];
+        if (![self.pages[tab] isEqual:sl.superview]) continue;
+        NSString *key = [@(kItems[i].key) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
+        NSString *title = [@(kItems[i].title) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
+        BOOL show = query.length == 0 || [key containsString:query] || [title containsString:query];
+        sl.hidden = !show;
+        for (UIView *v in sl.superview.subviews) {
+            if ([v isKindOfClass:UIButton.class] && ((UIButton *)v).tag == i) v.hidden = !show;
+            if ([v isKindOfClass:UIButton.class] && (((UIButton *)v).tag == i + 1 || ((UIButton *)v).tag == -(i + 1))) {
+                // tag xung đột giữa các nút; chỉ ẩn nút có cùng hàng dọc với slider
+                if (fabs(CGRectGetMidY(v.frame) - CGRectGetMidY(sl.frame)) < 8.0) v.hidden = !show;
+            }
+            if ([v isKindOfClass:UILabel.class] && fabs(CGRectGetMidY(v.frame) - (CGRectGetMinY(sl.frame) - 11.0)) < 5.0) {
+                // nhãn giá trị cùng hàng giữ hiển thị khi slider tương ứng được lọc
+                v.hidden = !show;
+            }
+        }
+    }
+}
 - (CGFloat)row:(int)i y:(CGFloat)y in:(UIScrollView *)pg {
     CGFloat w = pg.bounds.size.width;
     UIButton *name = [self buttonTitle:@(kItems[i].title) frame:CGRectMake(4, y + 2, w - 90, 20) action:@selector(resetItem:)];
@@ -2794,7 +2959,10 @@ static NSString *convertFX(NSString *text, int *count) {
         {2, "Nắng và đèn", "rays sunglow golden foliagesss bloom halation orton flare streak star"},
         {2, "Bề mặt", "envrefl gloss roadsparkle wetroad dryroadrefl"},
         {2, "Bầu trời và sương", "skyboost skyzenith horizonglow horizonheight fog fogstart heightfog heightfogtop air dehaze"},
-        {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
+        {2, "Ánh sáng nâng cao", "carheadlightpool ssrtgi skyexposure groundcontrast waterdepthtint sodiumfix"},\n        {1, "Bầu trời ban đêm", "nightstars aurora rainbow cloudcontrast"},\n        {3, "Xe và camera", "carfocus dashglow bodycam impactfx"},\n        {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
+        {2, "Hiệu ứng xe và ánh sáng", "carheadlightpool ssrtgi dashglow sodiumfix carfocus impactfx"},
+        {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
+        {4, "Bodycam", "bodycam"},
         {3, "Độ nét", "sharpen cas clarity detail foveatedsharp"},
         {3, "Làm mịn", "fxaa deband"},
         {4, "Ống kính", "dof dofstart autofocus bokehlight bokehhex swirlbokeh tilt lensdistort lensdirt vignette aberration grain letterbox"},
@@ -2803,15 +2971,33 @@ static NSString *convertFX(NSString *text, int *count) {
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
     BOOL used[256] = { NO };
-    CGFloat ys[5] = { 0, 0, 0, 0, 0 };
+    CGFloat ys[5] = { 0, 44, 44, 44, 44 };
+    // Tìm kiếm nhanh độc lập ở đầu từng tab chỉnh thông số.
+    for (int tab = 1; tab <= 4; ++tab) {
+        UITextField *search = [[UIK(UITextField) alloc] initWithFrame:CGRectMake(8, 5, self.pages[tab].bounds.size.width - 16, 32)];
+        search.tag = tab;
+        search.placeholder = @"Tìm thông số: dlss, đêm, xe, nét…";
+        search.font = [UIK(UIFont) systemFontOfSize:13];
+        search.textColor = [UIK(UIColor) whiteColor];
+        search.backgroundColor = [UIK(UIColor) colorWithWhite:1 alpha:0.09];
+        search.layer.cornerRadius = 8;
+        search.leftView = [[UIView alloc] initWithFrame:CGRectMake(0,0,9,1)];
+        search.leftViewMode = UITextFieldViewModeAlways;
+        search.returnKeyType = UIReturnKeyDone;
+        [search addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+        [self.pages[tab] addSubview:search];
+    }
 
     // ----- tab Hệ thống: phần nút -----
     UIScrollView *sys = self.pages[4];
     CGFloat sw = sys.bounds.size.width;
-    ys[4] = [self header:@"File và ô lưu" y:0 in:sys];
+    ys[4] = [self header:@"File và ô lưu" y:44 in:sys];
     [self icon:@"Nhập file PC / LUT" frame:CGRectMake(0, ys[4], sw / 2 - 3, 38) action:@selector(pickFile) in:sys];
     [self icon:@"Mặc định" frame:CGRectMake(sw / 2 + 3, ys[4], sw / 2 - 3, 38) action:@selector(reset) in:sys];
     ys[4] += 44;
+    [self icon:@"Chia sẻ enb.ini" frame:CGRectMake(0, ys[4], sw / 2 - 3, 36) action:@selector(shareINI) in:sys];
+    [self icon:@"Copy cấu hình" frame:CGRectMake(sw / 2 + 3, ys[4], sw / 2 - 3, 36) action:@selector(copyConfig) in:sys];
+    ys[4] += 42;
     for (int i = 0; i < 3; i++) {
         CGFloat x = i * (sw + 6) / 3, cw3 = (sw - 12) / 3;
         [self icon:[NSString stringWithFormat:@"Lưu ô %d", i + 1] frame:CGRectMake(x, ys[4], cw3, 34) action:@selector(slotSave:) in:sys].tag = i + 1;
@@ -2838,7 +3024,8 @@ static NSString *convertFX(NSString *text, int *count) {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
-        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
+        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Bodycam Police", 28, 0x64748b, 0x172554}, {"Bodycam Police", 28, 0x64748b, 0x111827},
+        {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
         {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
         {"Kiểu QuantV", 40, 0x0f766e, 0x831843}, {"Kiểu NVE", 41, 0xf59e0b, 0x2563eb},
         {"Tự nhiên", 1, 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", 2, 0x1f6f8b, 0xb5653a},
@@ -2977,7 +3164,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 16: return gCfg.wetRoad > 0.01f;
         case 17: return gCfg.lightning > 0.01f;
         case 18: return gCfg.dlssFirefly > 0.01f || gCfg.dlssMaterial > 0.01f || gCfg.dlssGI > 0.01f || gCfg.dlssTemporal > 0.01f || gCfg.dlssSkin > 0.01f
-            || gCfg.dlssOpticalFlow > 0.01f || gCfg.dlssSuperRes > 0.01f || gCfg.dlssEdge > 0.01f || gCfg.dlssMicroShadow > 0.01f;
+            || gCfg.dlssOpticalFlow > 0.01f || gCfg.dlssSuperRes > 0.01f || gCfg.dlssEdge > 0.01f || gCfg.dlssMicroShadow > 0.01f
+            || gCfg.carHeadlightPool > 0.01f || gCfg.ssrtgi > 0.01f || gCfg.nightStars > 0.01f || gCfg.rainbow > 0.01f;
         default: return NO;
     }
 }
@@ -3073,15 +3261,14 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         case 17: turningOff = gCfg.lightning > 0.01f; gCfg.lightning = turningOff ? 0.0f : 0.7f; break;
         case 18:
             turningOff = [self fxOn:18];
-            gCfg.dlssFirefly = turningOff ? 0.0f : 0.80f;
-            gCfg.dlssMaterial = turningOff ? 0.0f : 0.75f;
-            gCfg.dlssGI = turningOff ? 0.0f : 0.70f;
-            gCfg.dlssTemporal = turningOff ? 0.0f : 0.65f;
-            gCfg.dlssSkin = turningOff ? 0.0f : 0.60f;
-            gCfg.dlssOpticalFlow = turningOff ? 0.0f : 0.70f;
-            gCfg.dlssSuperRes = turningOff ? 0.0f : 0.75f;
-            gCfg.dlssEdge = turningOff ? 0.0f : 0.70f;
-            gCfg.dlssMicroShadow = turningOff ? 0.0f : 0.65f;
+            if (turningOff) {
+                gCfg.dlssTemporal = gCfg.dlssOpticalFlow = gCfg.dlssFirefly = gCfg.dlssEdge = 0.0f;
+                gCfg.dlssSuperRes = gCfg.dlssMaterial = gCfg.dlssMicroShadow = gCfg.dlssSkin = gCfg.dlssGI = 0.0f;
+                gCfg.carHeadlightPool = gCfg.ssrtgi = gCfg.nightStars = gCfg.rainbow = gCfg.dashGlow = 0.0f;
+                gCfg.cloudContrast = gCfg.sodiumFix = gCfg.waterDepthTint = 0.0f;
+            } else {
+                applyPreset(27);
+            }
             break;
         default: return;
     }
@@ -3120,6 +3307,23 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         self.panel.hidden = NO;
         [self refresh];
     });
+}
+- (void)shareINI {
+    [self save];
+    NSString *path = iniPath();
+    NSURL *url = [NSURL fileURLWithPath:path];
+    UIViewController *top = self.button.window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (!top) return;
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    if (av.popoverPresentationController) av.popoverPresentationController.sourceView = self.button;
+    [top presentViewController:av animated:YES completion:nil];
+}
+- (void)copyConfig {
+    [self save];
+    NSString *cfg = [NSString stringWithContentsOfFile:iniPath() encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    UIPasteboard.generalPasteboard.string = cfg;
+    self.status.text = @"Đã sao chép cấu hình enb.ini";
 }
 - (void)reset {
     gCfg = gDefault;
