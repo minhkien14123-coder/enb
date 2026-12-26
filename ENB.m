@@ -137,14 +137,18 @@ static NSString *shaderSource(void) {
     // Trong ô đó lấy depth nội suy từ hai bên ngoài ô cùng hàng (mặt đường phẳng thì nội suy đúng).
     // Số đo theo chiều cao chuẩn 1290: ô của game là x 182..790, y từ 1012 trở xuống.
     float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
+        // Feather depth reconstruction at the HUD boundary to avoid a rectangular seam.
         float wide = 1290.0f * p.vpW / p.vpH;
         float2 at = float2(uv.x * wide, uv.y * 1290.0f);
+        float z = rawRead(d, uv, p);
         if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
             float zl = rawRead(d, float2(168.0f / wide, uv.y), p);
             float zr = rawRead(d, float2(804.0f / wide, uv.y), p);
-            return mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
+            float zi = mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
+            float edge = min(min(at.x - 172.0f, 800.0f - at.x), at.y - 1006.0f);
+            return mix(z, zi, smoothstep(0.0f, 32.0f, edge));
         }
-        return rawRead(d, uv, p);
+        return z;
     }
     bool isSky(float z, constant Params &p) {
         return (p.reversedZ != 0u) ? (z <= 1e-6f) : (z >= 0.999999f);
@@ -205,16 +209,12 @@ float mapFade(float2 uv, constant Params &p) {
 float2 hudPos(float2 uv, float aspect) { return float2(uv.x * aspect, uv.y) * 1290.0f; }
 // góc mini map: hình gốc + chỉnh màu (xem bước cuối). Viền ôm sát bản đồ và thanh máu / giáp
 float mapCore(float2 uv, float aspect) {
-    float2 at = hudPos(uv, aspect);
-    float2 out2 = max(max(float2(249.0f, 1040.0f) - at, at - float2(579.0f, 1290.0f)), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 8.0f, length(out2));
+    return 0.0f;
 }
-
-// mini map: 1 = không làm nét / tương phản cục bộ. Ôm sát bản đồ và thanh máu / giáp, mép mềm
 float hudCalm(float2 uv) {
     float2 at = uv * float2(2796.0f, 1290.0f);
-    float2 out2 = max(max(float2(249.0f, 1040.0f) - at, at - float2(579.0f, 1290.0f)), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 24.0f, length(out2));
+    float2 q = (at - float2(414.0f, 1170.0f)) / float2(170.0f, 145.0f);
+    return 1.0f - smoothstep(0.88f, 1.12f, length(q));
 }
 
     float bayer4(uint2 g) {
@@ -1068,15 +1068,15 @@ float hudCalm(float2 uv) {
                         float flowSeed = step(0.34f, seed1);
                         float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
                         float behind = fract(ff.y - yHead + 1.0f);   // vệt nước nằm phía trên giọt
-                        if (topFace && downhill == 0.0f) flowSeed = 0.0f;   // chỗ phẳng không có giọt chảy, chỉ còn hạt nhỏ đọng yên
-                        float edgeFade = smoothstep(0.0f, 0.15f, yHead) * (1.0f - smoothstep(0.85f, 1.0f, yHead));
+                        // Keep water on flat panels as well; use the vehicle longitudinal axis there.   // chỗ phẳng không có giọt chảy, chỉ còn hạt nhỏ đọng yên
+                        float edgeFade = 1.0f;
                         head *= edgeFade * step(0.5f, flowSeed);
                         // vệt loang: càng xa giọt càng rộng và mờ dần, mép lượn không đều
                         float ragged = 0.65f + 0.70f * vnoise(flowUV * float2(9.0f, 5.0f));
-                        float trailWidth = headR * (0.45f + 1.10f * behind) * ragged;
+                        float trailWidth = headR * (0.65f + 1.10f * behind) * ragged;
                         float trail = (1.0f - smoothstep(trailWidth * 0.35f, trailWidth + 0.03f, abs(dx))) *
                                       (1.0f - smoothstep(0.05f, 0.85f, behind)) * flowSeed * activeFlow * edgeFade;
-                        trail *= wetBody * 0.85f;
+                        trail *= wetBody;
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
                         float totalTrail = saturate(trail + patch);
@@ -1094,7 +1094,7 @@ float hudCalm(float2 uv) {
                         c *= 1.0f - (0.22f + 0.16f * nightWet) * totalTrail;
                         c += envCol * (0.40f + 0.22f * nightWet) * totalTrail;
 
-                        float dropMask = saturate((head * activeFlow * (1.0f - 0.35f * wind) + smallDrop + microDrop * 0.85f) * wetBody);
+                        float dropMask = saturate((head * activeFlow + smallDrop + microDrop * 0.85f) * wetBody);
                         float glint0 = pow(saturate(1.0f - length(d0 + float2(radius0 * 0.22f, -radius0 * 0.26f)) / max(radius0 * 0.50f, 1e-4f)), 3.6f) * smallDrop;
                         float glintM = pow(saturate(1.0f - length(dM + float2(radiusM * 0.20f, -radiusM * 0.24f)) / max(radiusM * 0.56f, 1e-4f)), 3.0f) * microDrop;
                         float glint1 = pow(saturate(1.0f - length(float2(dx + headR * 0.20f, dy - headR * 0.24f)) / max(headR * 0.55f, 1e-4f)), 3.4f) * head;
@@ -1449,39 +1449,6 @@ float hudCalm(float2 uv) {
         c += (n - 0.5f) * p.grain * mix(1.0f, 0.52f, p.night) * 2.0f;
         c += (fract(n * 13.37f) - 0.5f) / 255.0f;          // chống sọc dải màu
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
-        {   // bước cuối: trả lại hình gốc cho mini map và thanh máu / giáp
-            float2 screen = (float2(gid) + 0.5f) * px;
-            float hud = mapCore(screen, aspect);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
-            float3 raw = src.read(gid).rgb;
-            if (hud > 0.0f) {   // góc này chỉ chỉnh màu / ánh sáng theo từng điểm: không làm nét hay tương phản cục bộ nên không lộ khung
-                float3 h = raw * (p.exposure * p.autoExp);
-                if (p.filmic > 0.0f) {
-                    float3 lin = saturate(h) * saturate(h) * 0.6f;
-                    float3 aces = (lin * (2.51f * lin + 0.03f)) / (lin * (2.43f * lin + 0.59f) + 0.14f);
-                    h = mix(h, float3(sqrt(saturate(aces.x / 0.673f)), sqrt(saturate(aces.y / 0.673f)), sqrt(saturate(aces.z / 0.673f))), p.filmic);
-                }
-                if (p.agx > 0.0f) {
-                    float3 al = pow(max(h, float3(1e-4f)), float3(2.2f));
-                    float3 x = saturate((log2(al) + 12.47f) / 16.5f);
-                    float3 x2 = x * x;
-                    float3 x4 = x2 * x2;
-                    float3 ag = 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
-                    h = mix(h, saturate(ag), p.agx);
-                }
-                float3 lvH = saturate((h - float3(0.0314f, 0.0353f, 0.0392f)) / float3(0.9254f, 0.9000f, 0.8745f));
-                h = mix(saturate(h), lvH, p.levels);
-                h = saturate((h - 0.5f) * p.contrast + 0.5f);
-                h = pow(max(h, float3(0.0f)), float3(1.0f / p.gammaC));
-                float lh = luma(h);
-                h += float3(p.shadows * 0.25f * (1.0f - lh) * (1.0f - lh) + p.highlights * 0.25f * lh * lh) * (h * (1.0f - h) + 0.15f);
-                h += (float3(-0.05f, 0.015f, 0.05f) * (1.0f - smoothstep(0.1f, 0.55f, lh)) + float3(0.05f, 0.012f, -0.045f) * smoothstep(0.45f, 0.95f, lh)) * p.tealOrange;
-                h *= float3(1.0f + 0.10f * p.temperature, 1.0f, 1.0f - 0.10f * p.temperature);
-                float chromaH = max(h.r, max(h.g, h.b)) - min(h.r, min(h.g, h.b));
-                h = mix(float3(luma(h)), h, p.saturation * (1.0f + p.vibrance * (1.0f - chromaH)));
-                h *= 1.0f - p.vignette * smoothstep(0.2f, 2.0f, length(q));
-                c = mix(c, saturate(h), hud);
-            }
-        }
         if (p.split > 0.0f) {   // so sánh: bên trái vạch là hình gốc
             if (uv.x < p.split) c = base.rgb;
             if (abs(uv.x - p.split) < px.x * 2.0f) c = float3(1.0f);
