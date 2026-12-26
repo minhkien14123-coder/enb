@@ -197,10 +197,11 @@ float mapCore(float2 uv, float aspect) {
     return 1.0f - smoothstep(0.0f, 8.0f, length(out2));
 }
 
-// góc mini map: 1 = không làm nét / tương phản cục bộ, chuyển rất rộng. Màu vẫn chỉnh như cả khung nên không tạo ô
+// mini map: 1 = không làm nét / tương phản cục bộ. Ôm sát bản đồ và thanh máu / giáp, mép mềm
 float hudCalm(float2 uv) {
-    float2 out2 = max(float2(uv.x - 0.23f, 0.75f - uv.y), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 0.07f, length(out2));
+    float2 at = uv * float2(2796.0f, 1290.0f);
+    float2 out2 = max(max(float2(249.0f, 1040.0f) - at, at - float2(579.0f, 1290.0f)), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 24.0f, length(out2));
 }
 
     float bayer4(uint2 g) {
@@ -1058,7 +1059,17 @@ float hudCalm(float2 uv) {
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
                         float nightWet = smoothstep(0.2f, 0.65f, p.night);
                         float totalTrail = saturate(trail + patch) * still;
-                        c = mix(c, c * 0.92f + envCol * 0.06f, wetBody);   // lớp ướt mỏng phủ cả thân xe
+                        c = mix(c, c * 0.82f + envCol * 0.15f, wetBody);   // lớp ướt phủ cả thân xe, giữ cả khi xe chạy
+                        float moving = (1.0f - still) * wetBody;
+                        if (moving > 0.001f) {   // xe chạy: nước bị gió kéo thành vệt dài, không chạy theo thời gian nên không trượt
+                            float2 st = topFace ? q3.xy : (nC.x >= nC.y ? q3.zy : q3.xz);
+                            float fine = 1.0f - smoothstep(0.35f, 0.9f, pxM * 34.0f);      // xa quá thì bỏ vệt mảnh cho khỏi nhiễu
+                            float s1 = vnoise(st * float2(34.0f, 2.2f));
+                            float s2 = vnoise(st * float2(13.0f, 0.9f) + float2(7.3f, 3.1f));
+                            float streak = (smoothstep(0.60f, 0.86f, s1) * (0.45f + 0.55f * s2) * fine + smoothstep(0.60f, 0.90f, s2) * 0.35f) * moving;
+                            c *= 1.0f - 0.16f * (1.0f - smoothstep(0.20f, 0.50f, s1)) * fine * moving;
+                            c += (envCol * 0.55f + float3(0.08f)) * streak;
+                        }
                         c *= 1.0f - (0.22f + 0.16f * nightWet) * totalTrail;
                         c += envCol * (0.40f + 0.22f * nightWet) * totalTrail;
 
@@ -1408,19 +1419,7 @@ float hudCalm(float2 uv) {
         {   // bước cuối: trả lại hình gốc cho mini map và thanh máu / giáp
             float2 screen = (float2(gid) + 0.5f) * px;
             float hud = mapCore(screen, aspect);   // không dùng mapFade ở đây: bầu dục rộng hơn khung, sẽ trả cả viền về hình chưa chỉnh
-            // viền mảnh quanh mini map (nằm ngoài bản đồ): vá bằng 2 điểm sát bên. Số đo theo điểm chuẩn: trái 182, phải 790, trên 1012
             float3 raw = src.read(gid).rgb;
-            float2 at = hudPos(screen, aspect);
-            float texel = 1290.0f * px.y;                        // 1 pixel thật = bao nhiêu điểm chuẩn
-            float lineW = max(4.0f, 1.6f * texel);                // độ phân giải thấp vẫn phủ đủ đường viền
-            float reach = max(6.0f, 2.6f * texel);
-            float onSide = step(min(abs(at.x - 182.5f), abs(at.x - 790.5f)), lineW) * step(1012.5f - lineW, at.y);
-            float onTop = step(abs(at.y - 1012.5f), lineW) * step(182.0f, at.x) * step(at.x, 791.0f);
-            if (onSide + onTop > 0.0f) {
-                float2 off = onSide > 0.0f ? float2(reach / (1290.0f * aspect), 0.0f) : float2(0.0f, reach / 1290.0f);
-                float3 fill = (src.sample(smp, screen - off, level(0.0f)).rgb + src.sample(smp, screen + off, level(0.0f)).rgb) * 0.5f;
-                if (abs(luma(raw - fill)) < 0.15f) { raw = fill; hud = 1.0f; }   // chữ / biểu tượng HUD đè lên thì giữ nguyên
-            }
             if (hud > 0.0f) {   // góc này chỉ chỉnh màu / ánh sáng theo từng điểm: không làm nét hay tương phản cục bộ nên không lộ khung
                 float3 h = raw * (p.exposure * p.autoExp);
                 if (p.filmic > 0.0f) {
@@ -3105,7 +3104,7 @@ static NSString *convertFX(NSString *text, int *count) {
     [self.panel addSubview:tint];
 
     // header 50pt
-    UILabel *logo = [self label:@"ENB v54" frame:CGRectMake(18, 12, 96, 26)];
+    UILabel *logo = [self label:@"ENB v57" frame:CGRectMake(18, 12, 96, 26)];
     logo.font = [UIK(UIFont) boldSystemFontOfSize:15];
     [self.panel addSubview:logo];
     self.info = [self label:@"" frame:CGRectMake(118, 14, MAX(W - 118 - 184, 40), 22)];
@@ -3151,7 +3150,7 @@ static NSString *convertFX(NSString *text, int *count) {
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
     [self.panel addSubview:self.status];
     NSArray<NSString *> *mods = enbImages();
-    ENBLog(@"v54: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
+    ENBLog(@"v57: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
     if (mods.count > 1) self.status.text = [NSString stringWithFormat:@"⚠ Đang nạp %d bản ENB: %@", (int)mods.count, [mods componentsJoinedByString:@", "]];
     self.hint = nil;
 
