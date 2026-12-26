@@ -102,7 +102,8 @@ static ENBParams gCfg = {
     .mapL = 0.018f, .mapR = 0.205f, .mapT = 0.795f,
     .trailDecay = 0.5f,
     .skyExposure = 1.0f, .groundContrast = 1.0f,
-    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .skyExposure = 1.0f, .groundContrast = 1.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,\n    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
+    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,
+    .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
 static float gFov = 55.0f;
 
@@ -1194,7 +1195,6 @@ float mapCore(float2 uv, constant Params &p) {
             c += (grit - 0.5f) * p.vhs * (0.05f + 0.2f * band);
         }
         // v53: các hiệu ứng screen-space mới. Tất cả đều giới hạn trước bước mapCore cuối.
-        float3 preV53 = c;
         if (p.skyExposure != 1.0f || p.groundContrast != 1.0f) {
             if (sky0) c *= p.skyExposure;
             else c = (c - 0.18f) * p.groundContrast + 0.18f;
@@ -1600,13 +1600,6 @@ static void applyPreset(int n) {
         gCfg.carHeadlightPool = 0.85f; gCfg.ssrtgi = 0.45f; gCfg.skyExposure = 0.96f; gCfg.groundContrast = 1.04f;
         gCfg.nightStars = 0.70f; gCfg.rainbow = 0.65f; gCfg.dashGlow = 0.60f; gCfg.cloudContrast = 0.45f;
         gCfg.sodiumFix = 0.50f; gCfg.waterDepthTint = 0.55f;
-        return;
-    }
-    if (n == 28) { // Bodycam Police
-        applyPreset(15);
-        gCfg.bodycam = 0.85f; gCfg.lensDistort = 0.08f; gCfg.bleach = 0.25f;
-        gCfg.vignette = 0.32f; gCfg.grain = 0.004f; gCfg.sharpen = 1.20f;
-        gCfg.carHeadlightPool = 0.90f; gCfg.dashGlow = 0.75f; gCfg.sodiumFix = 0.60f;
         return;
     }
     if (n == 26) {   // Đời thực (Photoreal): trung tính như máy ảnh
@@ -2812,21 +2805,22 @@ static NSString *convertFX(NSString *text, int *count) {
 - (void)searchChanged:(UITextField *)field {
     NSString *query = [[field.text ?: @"" stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]] lowercaseString];
     NSInteger tab = field.tag;
-    for (int i = 0; i < ITEM_N; ++i) {
+    for (int i = 0; i < (int)self.sliders.count; ++i) {
         UISlider *sl = self.sliders[i];
+        int itemIdx = (int)sl.tag;
+        if (itemIdx < 0 || itemIdx >= ITEM_N) continue;
         if (![self.pages[tab] isEqual:sl.superview]) continue;
-        NSString *key = [@(kItems[i].key) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
-        NSString *title = [@(kItems[i].title) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
+        NSString *key = [@(kItems[itemIdx].key) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
+        NSString *title = [@(kItems[itemIdx].title) stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]].lowercaseString;
         BOOL show = query.length == 0 || [key containsString:query] || [title containsString:query];
         sl.hidden = !show;
         for (UIView *v in sl.superview.subviews) {
-            if ([v isKindOfClass:UIButton.class] && ((UIButton *)v).tag == i) v.hidden = !show;
-            if ([v isKindOfClass:UIButton.class] && (((UIButton *)v).tag == i + 1 || ((UIButton *)v).tag == -(i + 1))) {
-                // tag xung đột giữa các nút; chỉ ẩn nút có cùng hàng dọc với slider
+            if ([v isKindOfClass:UIButton.class] && ((UIButton *)v).tag == itemIdx) v.hidden = !show;
+            if ([v isKindOfClass:UIButton.class] && (((UIButton *)v).tag == itemIdx + 1 || ((UIButton *)v).tag == -(itemIdx + 1))) {
+                // tag nút +/- được đối chiếu theo đúng hàng của slider.
                 if (fabs(CGRectGetMidY(v.frame) - CGRectGetMidY(sl.frame)) < 8.0) v.hidden = !show;
             }
             if ([v isKindOfClass:UILabel.class] && fabs(CGRectGetMidY(v.frame) - (CGRectGetMinY(sl.frame) - 11.0)) < 5.0) {
-                // nhãn giá trị cùng hàng giữ hiển thị khi slider tương ứng được lọc
                 v.hidden = !show;
             }
         }
@@ -2959,7 +2953,7 @@ static NSString *convertFX(NSString *text, int *count) {
         {2, "Nắng và đèn", "rays sunglow golden foliagesss bloom halation orton flare streak star"},
         {2, "Bề mặt", "envrefl gloss roadsparkle wetroad dryroadrefl"},
         {2, "Bầu trời và sương", "skyboost skyzenith horizonglow horizonheight fog fogstart heightfog heightfogtop air dehaze"},
-        {2, "Ánh sáng nâng cao", "carheadlightpool ssrtgi skyexposure groundcontrast waterdepthtint sodiumfix"},\n        {1, "Bầu trời ban đêm", "nightstars aurora rainbow cloudcontrast"},\n        {3, "Xe và camera", "carfocus dashglow bodycam impactfx"},\n        {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
+        {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
         {2, "Hiệu ứng xe và ánh sáng", "carheadlightpool ssrtgi dashglow sodiumfix carfocus impactfx"},
         {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
         {4, "Bodycam", "bodycam"},
@@ -3024,7 +3018,7 @@ static NSString *convertFX(NSString *text, int *count) {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
-        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Bodycam Police", 28, 0x64748b, 0x172554}, {"Bodycam Police", 28, 0x64748b, 0x111827},
+        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e}, {"Bodycam Police", 28, 0x64748b, 0x172554},
         {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
         {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
         {"Kiểu QuantV", 40, 0x0f766e, 0x831843}, {"Kiểu NVE", 41, 0xf59e0b, 0x2563eb},
@@ -3134,7 +3128,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
 - (void)tapticFrom:(float)a to:(float)b item:(int)i {   // rung nhẹ khi chạm / đi qua mức mặc định
     float d = defaultOf(i);
     if (a != d && (a - d) * (b - d) <= 0)
-        [(UIImpactFeedbackGenerator *)[[UIK(UIImpactFeedbackGenerator) alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        [(UIImpactFeedbackGenerator *)[[UIK(UIImpactFeedbackGenerator) alloc] initWithStyle:(NSInteger)UIImpactFeedbackStyleLight] impactOccurred];
 }
 - (void)resetItem:(UIButton *)b {
     int i = (int)b.tag;
