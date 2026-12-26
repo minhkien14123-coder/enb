@@ -196,8 +196,14 @@ static NSString *shaderSource(void) {
         return float4(bounce * (0.25f * fade), saturate(sum * 0.25f) * fade);
     }
 
-// vùng mini map: 1 ở trong, nhạt dần ra ngoài để không thấy mép
-float mapFade(float2 uv, constant Params &p) { return 0.0f; }
+// Vùng bảo vệ mini map + thanh máu/giáp, viền chuyển tiếp 4 pixel.
+float mapFade(float2 uv, constant Params &p) {
+    float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
+    float2 lo = float2(238.0f, 1068.0f);
+    float2 hi = float2(602.0f, 1268.0f);
+    float2 outside = max(max(lo - at, at - hi), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 4.0f, length(outside));
+}
 
 // Toạ độ HUD: đổi uv sang "điểm chuẩn" theo chiều cao 1290. HUD co theo chiều cao màn hình,
 // nên đúng với mọi độ phân giải, mọi mức frame scaling và mọi tỉ lệ ngang.
@@ -206,11 +212,7 @@ float2 hudPos(float2 uv, float aspect) { return float2(uv.x * aspect, uv.y) * 12
 float mapCore(float2 uv, float aspect) {
     return 0.0f;
 }
-float hudCalm(float2 uv) {
-    float2 at = uv * float2(2796.0f, 1290.0f);
-    float2 q = (at - float2(414.0f, 1170.0f)) / float2(170.0f, 145.0f);
-    return 1.0f - smoothstep(0.88f, 1.12f, length(q));
-}
+float hudCalm(float2 uv) { return 0.0f; }
 
     float bayer4(uint2 g) {
         uint2 a = g & 1u; uint2 b = (g >> 1) & 1u;
@@ -885,16 +887,18 @@ float hudCalm(float2 uv) {
             // DLSS Real Color Bleed: hắt màu môi trường theo pháp tuyến và độ thoáng AO.
             if (p.dlssColorBleed > 0.001f && L < 90.0f) {
                 float upFacing = saturate(dot(N, upW) * 0.5f + 0.5f);
+                bool colorBleedOnCar = shv && onCarBody(Pw, car);
+                if (colorBleedOnCar) upFacing *= 0.28f;
                 float2 sideUV = clamp(uv + N.xy * float2(0.035f / aspect, 0.035f), float2(0.002f), float2(0.998f));
                 float3 neighborColor = src.sample(smp, sideUV, level(max(4.0f + bias, 2.0f))).rgb;
                 float3 skyColor = src.sample(smp, float2(uv.x, 0.055f), level(max(6.0f + bias, 2.0f))).rgb;
                 float3 groundColor = src.sample(smp, float2(uv.x, 0.90f), level(max(5.0f + bias, 2.0f))).rgb;
                 float3 bounceColor = mix(groundColor, skyColor, upFacing * 0.72f);
                 bounceColor = mix(bounceColor, neighborColor, 0.42f);
-                float darkReceiver = 1.0f - smoothstep(0.16f, 0.62f, luma(c));
+                float darkReceiver = 1.0f - smoothstep(0.08f, 0.38f, luma(c));
                 float bleedGate = aoOpen * darkReceiver * (1.0f - smoothstep(55.0f, 90.0f, L));
                 float3 chromaBounce = bounceColor - luma(bounceColor);
-                c += (bounceColor * 0.20f + chromaBounce * 0.16f) * (p.dlssColorBleed * bleedGate * 0.22f);
+                c += (bounceColor * 0.20f + chromaBounce * 0.16f) * (p.dlssColorBleed * bleedGate * 0.10f);
             }
             // DLSS Real PBR: specular edge cho sơn/kim loại, diffuse roughness cho nền đường.
             if (p.dlssPBR > 0.001f && L < 100.0f) {
@@ -1575,7 +1579,7 @@ float hudCalm(float2 uv) {
             c += float3(1.0f,0.78f,0.54f)*pool*p.carHeadlightPool;
         }
         // LSPatrol: đèn còi xanh/đỏ hắt lên xe và mặt đường quanh xe người chơi (box[0]).
-        if (!sky0 && p.night > 0.2f && car.info.x > 0.5f && p.sirenBounce > 0.001f) {
+        if (!sky0 && p.night > 0.12f && car.info.x > 0.5f && p.sirenBounce > 0.001f) {
             float4 patrolP = float4(Pw, 1.0f);
             float3 patrolQ = float3(dot(car.box[0].r0, patrolP), dot(car.box[0].r1, patrolP), dot(car.box[0].r2, patrolP));
             float sideBand = exp(-pow((abs(patrolQ.x) - 0.78f) / 1.05f, 2.0f));
@@ -1587,15 +1591,17 @@ float hudCalm(float2 uv) {
             c += sirenCol * sirenMask * p.sirenBounce * (0.16f + 0.24f * p.night);
         }
         // LSPatrol: đèn rọi trắng từ đầu xe ra phía trước; giới hạn trong chùm sáng trước cản.
-        if (!sky0 && p.night > 0.2f && car.info.x > 0.5f && p.policeSpot > 0.001f) {
+        if (!sky0 && p.night > 0.12f && car.info.x > 0.5f && p.policeSpot > 0.001f) {
             float4 patrolP2 = float4(Pw, 1.0f);
             float3 spotQ = float3(dot(car.box[0].r0, patrolP2), dot(car.box[0].r1, patrolP2), dot(car.box[0].r2, patrolP2));
             float forward = max(spotQ.y - car.box[0].bmax.y, 0.0f);
-            float cone = 1.0f - smoothstep(0.28f + forward * 0.20f, 0.75f + forward * 0.24f, abs(spotQ.x));
-            float heightGate = 1.0f - smoothstep(1.4f, 3.2f, abs(spotQ.z - 0.65f));
-            float attenuation = exp(-forward * 0.035f) * smoothstep(car.box[0].bmax.y, car.box[0].bmax.y + 0.35f, spotQ.y);
-            float beam = cone * heightGate * attenuation;
-            c += float3(1.0f,0.96f,0.86f) * beam * p.policeSpot * 0.48f;
+            float coneWidth = 0.18f + forward * 0.12f;
+            float cone = 1.0f - smoothstep(coneWidth, coneWidth + 0.24f, abs(spotQ.x));
+            float centerHotspot = exp(-pow(spotQ.x / max(0.12f + forward * 0.035f, 0.12f), 2.0f));
+            float heightGate = 1.0f - smoothstep(1.05f, 2.65f, abs(spotQ.z - 0.62f));
+            float attenuation = exp(-forward * 0.028f) * smoothstep(car.box[0].bmax.y, car.box[0].bmax.y + 0.22f, spotQ.y);
+            float beam = cone * (0.72f + 0.28f * centerHotspot) * heightGate * attenuation;
+            c += float3(1.0f,0.97f,0.90f) * beam * p.policeSpot * 0.56f;
         }
         if (!sky0 && p.ssrtgi > 0.001f && p.hasDepth != 0u) {
             float2 j = (bayer4(gid) - 0.5f) * 2.0f;
@@ -1614,7 +1620,7 @@ float hudCalm(float2 uv) {
             float lumIn = max(luma(c), 1e-4f);
             float3 chroma = c / lumIn;
             float shoulder = lumIn / (1.0f + lumIn * 0.32f);
-            float toe = lumIn + (0.085f - lumIn) * (1.0f - smoothstep(0.0f, 0.24f, lumIn)) * 0.28f;
+            float toe = lumIn + (0.085f - lumIn) * (1.0f - smoothstep(0.0f, 0.24f, lumIn)) * 0.10f;
             float mappedLum = mix(lumIn, max(shoulder * 1.32f, toe), toneAmt);
             c = chroma * mappedLum;
             c = mix(c, (c - 0.18f) * 1.035f + 0.18f, toneAmt * 0.18f);
@@ -1994,16 +2000,18 @@ static void applyPreset(int n) {
     }
     if (n == 31) { // LSPatrol Tuần Tra PC: kế thừa độ nét và ánh sáng DLSS 5 Real (PC)
         applyPreset(30);
-        gCfg.sirenBounce = 0.90f; gCfg.policeSpot = 0.85f;
-        gCfg.carHeadlightPool = 1.15f; gCfg.dashGlow = 0.80f;
-        gCfg.sodiumFix = 0.75f; gCfg.nightBright = 0.24f; gCfg.wetRoad = 0.40f;
-        gCfg.dlssRayRecon = 0.95f; gCfg.envRefl = 0.68f; gCfg.shadows = 0.08f;
+        gCfg.sirenBounce = 1.15f; gCfg.policeSpot = 1.10f;
+        gCfg.carHeadlightPool = 1.25f; gCfg.dashGlow = 0.80f;
+        gCfg.sodiumFix = 0.75f; gCfg.nightBright = 0.20f; gCfg.wetRoad = 0.12f;
+        gCfg.dlssRayRecon = 0.95f; gCfg.envRefl = 0.68f; gCfg.shadows = 0.04f;
+        gCfg.contrast = 1.08f;
         return;
     }
     if (n == 30) { // DLSS 5 Real (PC): preset photoreal screen-space nâng cao
         applyPreset(27);
-        gCfg.dlssColorBleed = 0.80f; gCfg.dlssPBR = 0.90f;
-        gCfg.dlssDepthLight = 0.65f; gCfg.dlssCinemaTone = 0.85f;
+        gCfg.dlssColorBleed = 0.45f; gCfg.dlssPBR = 0.65f;
+        gCfg.dlssDepthLight = 0.45f; gCfg.dlssCinemaTone = 0.55f;
+        gCfg.envRefl = 0.42f; gCfg.gloss = 0.22f; gCfg.saturation = 1.04f;
         gCfg.dlssTemporalSharp = 0.85f; gCfg.dlssDirSharp = 0.80f; gCfg.dlssRayRecon = 0.90f;
         gCfg.dlssTemporal = 0.75f; gCfg.dlssOpticalFlow = 0.85f;
         gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.dlssGI = 0.88f;
