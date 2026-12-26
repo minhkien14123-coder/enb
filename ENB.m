@@ -129,9 +129,22 @@ static NSString *shaderSource(void) {
     constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
 
     float luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
-    float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
+    float rawRead(depth2d<float, access::read> d, float2 uv, constant Params &p) {
         float2 vp = float2(p.vpW, p.vpH);
         return d.read(uint2(clamp(uv * vp, float2(0.0f), vp - 1.0f)));
+    }
+    // Game ghi đè depth trong ô chữ nhật quanh mini map, làm hiệu ứng dùng depth lộ thành khung.
+    // Trong ô đó lấy depth nội suy từ hai bên ngoài ô cùng hàng (mặt đường phẳng thì nội suy đúng).
+    // Số đo theo chiều cao chuẩn 1290: ô của game là x 182..790, y từ 1012 trở xuống.
+    float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
+        float wide = 1290.0f * p.vpW / p.vpH;
+        float2 at = float2(uv.x * wide, uv.y * 1290.0f);
+        if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
+            float zl = rawRead(d, float2(168.0f / wide, uv.y), p);
+            float zr = rawRead(d, float2(804.0f / wide, uv.y), p);
+            return mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
+        }
+        return rawRead(d, uv, p);
     }
     bool isSky(float z, constant Params &p) {
         return (p.reversedZ != 0u) ? (z <= 1e-6f) : (z >= 0.999999f);
@@ -998,8 +1011,8 @@ float hudCalm(float2 uv) {
                     float3 q3 = float3(dot(car.box[ci].r0, carP), dot(car.box[ci].r1, carP), dot(car.box[ci].r2, carP));
                     float3 lo = q3 - car.box[ci].bmin.xyz;
                     float3 hi = car.box[ci].bmax.xyz - q3;
-                    if (lo.x > -0.22f && lo.y > -0.22f && lo.z > 0.08f &&
-                        hi.x > -0.22f && hi.y > -0.22f && hi.z > -0.22f) {
+                    if (lo.x > -0.22f && lo.y > -0.90f && lo.z > 0.08f &&
+                        hi.x > -0.22f && hi.y > -0.90f && hi.z > -0.35f) {   // hộp xe hay lệch dọc theo xe: nới để không hụt đuôi, cốp
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         bool topFace = nC.z >= max(nC.x, nC.y);
                         float2 carUV = topFace ? q3.xy : (nC.x >= nC.y ? q3.yz : q3.xz);
@@ -1091,6 +1104,18 @@ float hudCalm(float2 uv) {
                         float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
                         c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
                         c += envCol * glint * 1.25f + float3(1.0f) * glint * 0.62f;
+                        // hạt đọng cỡ lớn (khoảng 1-2 cm) để nhìn rõ cả trên cốp, đuôi xe khi camera đứng xa
+                        float2 cB = carUV * 13.0f;
+                        float2 idB = floor(cB);
+                        float seedB = hash21(idB + float2(71.2f, 13.9f));
+                        float2 dB = fract(cB) - (0.30f + 0.40f * float2(hash21(idB + 3.3f), hash21(idB + 27.9f)));
+                        float rB = max(0.24f * (0.6f + 0.7f * seedB) * p.dropSize * 1.5f, min(1.3f * pxM * 13.0f, 0.30f));
+                        float bead = (1.0f - smoothstep(rB * 0.70f, rB, length(dB))) * step(0.42f, seedB) * wetBody;
+                        float shade = bead * saturate(0.5f - dB.y / max(rB, 1e-4f));
+                        float hl = bead * pow(saturate(1.0f - length(dB - float2(-0.28f, 0.32f) * rB) / max(0.60f * rB, 1e-4f)), 2.0f);
+                        c *= 1.0f - 0.34f * shade;
+                        c += (envCol * 0.55f + float3(0.34f)) * hl;
+                        if (car.info.y > 0.5f) c = mix(c, float3(0.1f, 1.0f, 0.2f), 0.45f);   // xem vùng mưa xe: xanh = đang được phủ
                         break;   // mỗi pixel chỉ tính một xe
                     }
                 }
@@ -1652,10 +1677,10 @@ static void carScript(void) {
                     dims[slot].model = model; dims[slot].mn = mn; dims[slot].mx = mx;
                 }
                 ENBBox *b = &out.box[n];
-                // game cập nhật xe và camera lệch nhịp: khi chạy nhanh, hộp xe trượt khỏi thân xe
-                static struct { uint64_t veh; V3 pos, sm; CFTimeInterval at; float speed, wind; } prev[256];
-                unsigned pi = (unsigned)((veh >> 8) % 256);   // byte thấp của handle hay trùng nhau, phải lấy chỉ số xe
-                V3 now_pos = pos, mv = {0};      // mv: xe đi được bao xa trong một nhịp
+                // Giữ tâm hộp theo vị trí xe hiện tại, không trừ chuyển động khung trước.
+                static struct { uint64_t veh; V3 pos; CFTimeInterval at; float speed, wind; } prev[256];
+                unsigned pi = (unsigned)((veh >> 8) % 256);
+                V3 now_pos = pos, mv = {0};
                 BOOL seen = prev[pi].veh == veh && now - prev[pi].at < 0.1;
                 if (seen) {
                     float mx_ = pos.x - prev[pi].pos.x, my_ = pos.y - prev[pi].pos.y, mz_ = pos.z - prev[pi].pos.z;
@@ -1663,10 +1688,6 @@ static void carScript(void) {
                         mv.x = mx_; mv.y = my_; mv.z = mz_;
                     }
                 }
-                // bù lệch nhịp bằng quãng đường đã làm mượt: nhịp khung không đều thì giọt mưa không giật theo
-                if (!seen) prev[pi].sm = mv;
-                else { prev[pi].sm.x += (mv.x - prev[pi].sm.x) * 0.2f; prev[pi].sm.y += (mv.y - prev[pi].sm.y) * 0.2f; prev[pi].sm.z += (mv.z - prev[pi].sm.z) * 0.2f; }
-                pos.x -= gCfg.carSync * prev[pi].sm.x; pos.y -= gCfg.carSync * prev[pi].sm.y; pos.z -= gCfg.carSync * prev[pi].sm.z;
                 if (!seen) { prev[pi].speed = 0; prev[pi].wind = 0; }
                 else if (dt > 0.001f) prev[pi].speed += (sqrtf(mv.x * mv.x + mv.y * mv.y + mv.z * mv.z) / dt - prev[pi].speed) * fminf(dt * 4.0f, 1.0f);
                 float target = prev[pi].speed > 3.0f ? 1.0f : prev[pi].speed < 1.0f ? 0.0f : (prev[pi].wind > 0.5f ? 1.0f : 0.0f);
@@ -1681,11 +1702,9 @@ static void carScript(void) {
                     rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
                     rows[i][3] = dot3(ax[i], cx - pos.x, cy - pos.y, cz - pos.z);
                 }
-                // xe đang chạy: nới hộp theo hướng chạy để vùng phủ mưa không trượt khỏi thân xe
-                float gx = fminf(fabsf(dot3(r, mv.x, mv.y, mv.z)), 1.2f);
-                float gy = fminf(fabsf(dot3(f, mv.x, mv.y, mv.z)), 1.2f);
-                b->bmin[0] = mn.x - gx; b->bmin[1] = mn.y - gy; b->bmin[2] = mn.z;
-                b->bmax[0] = mx.x + gx; b->bmax[1] = mx.y + gy; b->bmax[2] = mx.z;
+                // Kích thước cố định theo model, không nới hộp khi tăng tốc.
+                b->bmin[0] = mn.x; b->bmin[1] = mn.y; b->bmin[2] = mn.z;
+                b->bmax[0] = mx.x; b->bmax[1] = mx.y; b->bmax[2] = mx.z;
             }
             // người đi bộ gần camera (tối đa 8): vùng quanh họ không vẽ mưa bám xe
             if (count && shvAllPeds) {
@@ -1941,6 +1960,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"dropamount"]) gCfg.dropAmount = clampf(v, 0.1f, 1.0f);
         else if ([k isEqualToString:@"dropsize"]) gCfg.dropSize = clampf(v, 0.2f, 1.5f);
         else if ([k isEqualToString:@"dropspeed"]) gCfg.dropSpeed = clampf(v, 0.0f, 2.0f);
+        else if ([k isEqualToString:@"cardebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"carlag"]) gCfg.carLag = clampf(v, 0.0f, 4.0f);
         if ([k isEqualToString:@"enable"]) gCfg.enable = v > 0.5f;
@@ -2645,6 +2665,7 @@ typedef struct { const char *key, *title; size_t off; float lo, hi; int cat; } M
 #define ITEM(k, t, f, lo, hi, c) { k, t, offsetof(ENBParams, f), lo, hi, c }
 static const MenuItem kItems[] = {
     ITEM("carrain", "Mưa bám thân xe", carRain, 0, 1.5f, 2),
+    ITEM("cardebug", "Xem vùng mưa xe (tô xanh)", carDebug, 0, 1, 2),
     ITEM("dropamount", "Mật độ giọt mưa", dropAmount, 0.1f, 1.0f, 2),
     ITEM("dropsize", "Kích thước giọt", dropSize, 0.2f, 1.5f, 2),
     ITEM("dropspeed", "Tốc độ chảy giọt", dropSpeed, 0.0f, 2.0f, 2),
@@ -3112,7 +3133,7 @@ static NSString *convertFX(NSString *text, int *count) {
     [self.panel addSubview:tint];
 
     // header 50pt
-    UILabel *logo = [self label:@"ENB v59" frame:CGRectMake(18, 12, 96, 26)];
+    UILabel *logo = [self label:@"ENB v62" frame:CGRectMake(18, 12, 96, 26)];
     logo.font = [UIK(UIFont) boldSystemFontOfSize:15];
     [self.panel addSubview:logo];
     self.info = [self label:@"" frame:CGRectMake(118, 14, MAX(W - 118 - 184, 40), 22)];
@@ -3158,7 +3179,7 @@ static NSString *convertFX(NSString *text, int *count) {
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
     [self.panel addSubview:self.status];
     NSArray<NSString *> *mods = enbImages();
-    ENBLog(@"v59: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
+    ENBLog(@"v62: dylib ENB đang nạp: %@", [mods componentsJoinedByString:@", "]);
     if (mods.count > 1) self.status.text = [NSString stringWithFormat:@"⚠ Đang nạp %d bản ENB: %@", (int)mods.count, [mods componentsJoinedByString:@", "]];
     self.hint = nil;
 
