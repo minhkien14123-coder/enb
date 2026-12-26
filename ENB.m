@@ -187,9 +187,10 @@ float mapFade(float2 uv, constant Params &p) {
     return 0.0f;   // không chừa vùng nào: khỏi lộ khung chữ nhật, kể cả khi file .ini cũ còn mapleft/mapright
 }
 
-// lõi che HUD: chỉ phần trong của bản đồ + thanh máu / giáp, mép ngoài mềm
+// góc mini map dùng lại hình gốc (hình gốc không có khung). Mép chuyển rất rộng, bo tròn, nên không thành ô mới
 float mapCore(float2 uv, constant Params &p) {
-    return 0.0f;
+    float2 out2 = max(float2(uv.x - 0.24f, 0.74f - uv.y), float2(0.0f));
+    return 1.0f - smoothstep(0.0f, 0.09f, length(out2));
 }
 
 // góc mini map: 1 = không làm nét / tương phản cục bộ, chuyển rất rộng. Màu vẫn chỉnh như cả khung nên không tạo ô
@@ -1020,6 +1021,12 @@ float hudCalm(float2 uv) {
                         float radiusM = mix(0.10f, 0.21f, seedM) * 0.85f;
                         float microDrop = (1.0f - smoothstep(radiusM * 0.58f, radiusM, dMDist)) * step(0.16f, seedM) * (1.0f - 0.32f * wind);
 
+                        // chống nhấp nháy: giọt nhỏ hơn cỡ 1 pixel thì ẩn dần, đốm loé chỉ hiện khi giọt đủ to
+                        float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;          // 1 pixel dài bao nhiêu mét
+                        float see0 = radius0 / (scale * pxM), seeM = radiusM / (scaleM * pxM);
+                        smallDrop *= smoothstep(0.8f, 2.0f, see0);
+                        microDrop *= smoothstep(0.8f, 2.0f, seeM) * (1.0f - 0.6f * wind);   // xe chạy: bớt hạt li ti
+
                         float nWet = vnoise(carUV * 6.5f + float2(car.rain.y * 0.001f, 4.7f));
                         float patch = smoothstep(0.54f, 0.80f, nWet) * wetBody * 0.12f;
 
@@ -1038,6 +1045,8 @@ float hudCalm(float2 uv) {
                         float activeFlow = max(rainFlow, saturate(wetBody * 0.65f));
                         float flowSeed = step(0.34f, seed1);
                         float head = (1.0f - smoothstep(headR * 0.60f, headR, headDist)) * flowSeed;
+                        float see1 = headR / (mix(5.5f, 9.0f, saturate(p.dropAmount)) * pxM);
+                        head *= smoothstep(0.8f, 2.0f, see1);
                         float behind = fract(ff.y - yHead + 1.0f);   // vệt nước nằm phía trên giọt
                         if (!topFace) flowSeed *= 1.0f - wind;       // xe chạy thì mặt bên không còn giọt trượt dọc
                         float trailWidth = headR * (0.28f + 0.52f * (1.0f - behind)) * (1.0f - 0.18f * wind);
@@ -1056,6 +1065,9 @@ float hudCalm(float2 uv) {
                         float glint0 = pow(saturate(1.0f - length(d0 + float2(radius0 * 0.22f, -radius0 * 0.26f)) / max(radius0 * 0.50f, 1e-4f)), 3.6f) * smallDrop;
                         float glintM = pow(saturate(1.0f - length(dM + float2(radiusM * 0.20f, -radiusM * 0.24f)) / max(radiusM * 0.56f, 1e-4f)), 3.0f) * microDrop;
                         float glint1 = pow(saturate(1.0f - length(float2(dx + headR * 0.20f, dy - headR * 0.24f)) / max(headR * 0.55f, 1e-4f)), 3.4f) * head;
+                        glint0 *= smoothstep(1.5f, 3.5f, see0);
+                        glintM *= smoothstep(1.5f, 3.5f, seeM) * (1.0f - wind);
+                        glint1 *= smoothstep(1.5f, 3.5f, see1) * (1.0f - 0.5f * wind);
                         float lampBoost = 1.0f + 1.85f * nightWet * smoothstep(0.08f, 0.42f, luma(mip4));
                         float glint = saturate((glint0 * 1.25f + glintM * 1.12f + glint1 * 1.10f * activeFlow) * wetBody * lampBoost);
                         c *= 1.0f - (0.28f - 0.08f * wind) * dropMask;
