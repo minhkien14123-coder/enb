@@ -1361,7 +1361,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                     float t = 0.15f + 0.02f * length(W);
                     float prevT = 0.0f;
                     float2 hit = float2(-1.0f);
-                    for (int i = 0; i < 20; ++i) {
+                    for (int i = 0; i < 14; ++i) {
                         float3 S = W + Rr * t;
                         if (S.z > -0.2f) break;
                         float2 su = float2(S.x / (-S.z * car.cam.x * aspect), -S.y / (-S.z * car.cam.x)) * 0.5f + 0.5f;
@@ -2321,7 +2321,9 @@ static void applyPreset(int n) {
         gCfg.contrast = 1.0f; gCfg.saturation = 1.0f; gCfg.vibrance = 0; gCfg.temperature = 0; gCfg.tealOrange = 0;
         gCfg.skyColorSat = 0; gCfg.leafSat = 0; gCfg.redSat = 0; gCfg.weatherTint = 0; gCfg.dlssCinemaTone = 0;
         gCfg.lookId = 10 + (n - 34); gCfg.lookAmt = 1.0f;
-        if (n == 38) { gCfg.exposure = 0.95f; gCfg.bloom = 0.025f; gCfg.highlights = -0.30f; gCfg.ao = 0.45f; gCfg.contact = 0.50f; gCfg.vignette = 0.12f; }
+        // nhẹ máy: xử lý ở 66% độ phân giải rồi ghép lên hình gốc, bỏ các lớp chồng nhau
+        gCfg.perfMode = 1.0f; gCfg.renderScale = 0.60f;
+        if (n == 38) { gCfg.exposure = 0.95f; gCfg.bloom = 0.025f; gCfg.highlights = -0.30f; gCfg.ao = 0.35f; gCfg.vignette = 0.12f; }
         return;
     }
     if (n == 33) { // DLSS 5 Natural Detail: tự nhiên, ưu tiên FPS ổn định
@@ -2518,6 +2520,9 @@ static void autoCarRain(void) {
     gCfg.carRain = gDefault.carRain; gCfg.dropAmount = gDefault.dropAmount; gCfg.dropSize = gDefault.dropSize;
     gCfg.dropSpeed = gDefault.dropSpeed; gCfg.carDebug = 0; gCfg.carAlways = 0; gCfg.carLag = 0;
 }
+static void keepLight(void) {
+    gCfg.perfMode = 1.0f; gCfg.renderScale = fminf(gCfg.renderScale, 0.60f);
+}
 static void applyText(NSString *t) {
     gCfg = gDefault;
     gFov = 55.0f;
@@ -2668,6 +2673,7 @@ static void applyText(NSString *t) {
         applyItem(k, v);   // chốt lại theo đúng khoảng của thanh trượt
     }
     autoCarRain();
+    keepLight();
 }
 static void reloadConfig(void) {
     applyText([NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
@@ -3088,6 +3094,9 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         p.dlssDirSharp = p.dlssTemporalSharp = p.lumaDetail = p.edgeCrisp = p.texClarity = p.charDetail = 0;
         p.dlssSkin = p.detail = p.dlssRayRecon = p.dlssColorBleed = p.dlssPBR = p.dlssOpticalFlow = 0;
         p.dlssMicroShadow = p.dlssEdge = p.ssrtgi = p.contact = p.gi = p.star = p.streak = 0;
+        // các lớp nặng nhất: dò tia phản chiếu trên mọi điểm ảnh, đổ bóng, tia nắng, ghép khung trước
+        p.ao = p.dryRoadRefl = p.envRefl = p.roadSparkle = p.rays = p.foliageSSS = p.localTone = 0;
+        p.dlssGI = p.dlssMaterial = p.dlssTemporal = p.dlssSuperRes = p.dlssFirefly = p.deband = 0;
     }
     // ống kính cong dời điểm ảnh nên không ghép kiểu này được: chạy đủ độ phân giải
     float scale = (gDownPSO && gApplyPSO && p.lensDistort == 0.0f) ? clampf(p.renderScale, 0.5f, 1.0f) : 1.0f;
@@ -4163,6 +4172,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     float on = gCfg.enable;
     gCfg = gDefault;
     applyPreset((int)b.tag);
+    keepLight();
     gCfg.enable = on;
     for (UIButton *x in self.presetTiles) { x.layer.borderWidth = x == b ? 3 : 0; x.layer.borderColor = [UIK(UIColor) whiteColor].CGColor; }
     [self refresh];
