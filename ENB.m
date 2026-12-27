@@ -91,6 +91,7 @@ typedef struct {
     float dlssTemporalSharp, dlssDirSharp, dlssRayRecon;
     float flirMode;
     float rsCurves, rsLift, rsGain, rsDpx, rsSepia, rsMono, rsPoster, rsCrt;
+    float dlssGeoSharp, dlssSubTex;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -137,6 +138,7 @@ static NSString *shaderSource(void) {
         float dlssTemporalSharp; float dlssDirSharp; float dlssRayRecon;
         float flirMode;
         float rsCurves; float rsLift; float rsGain; float rsDpx; float rsSepia; float rsMono; float rsPoster; float rsCrt;
+        float dlssGeoSharp; float dlssSubTex;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -681,7 +683,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         }
         // Mask da doc lap voi thanh dlssSkin; chi la uoc luong mau, khong phai segmentation.
         float sharpSkin = 0.0f;
-        if (!sky0 && (p.lumaDetail > 0.0f || p.edgeCrisp > 0.0f || p.texClarity > 0.0f)) {
+        if (!sky0 && (p.lumaDetail > 0.0f || p.edgeCrisp > 0.0f || p.texClarity > 0.0f || p.dlssGeoSharp > 0.0f || p.dlssSubTex > 0.0f)) {
             float sy = dot(base.rgb, float3(0.299f, 0.587f, 0.114f));
             float scb = (base.b - sy) * 0.564f + 0.5f;
             float scr = (base.r - sy) * 0.713f + 0.5f;
@@ -760,6 +762,25 @@ float hudCalm(float2 uv) { return 0.0f; }
             float local = lm0 - (l0 + l1 + l2 + l3) * 0.25f;
             c += float3(clamp(local, -0.04f, 0.04f) * boundary * p.edgeCrisp * sharpKeep * (1.0f - speck) * 0.45f);
         }
+        // DLSS 5 Geo Sharp: depth discontinuity + local contrast voor panelen, architectuur en wegmarkeringen.
+        // Alleen dichtbij/middenafstand; sky0 en de huidmasker worden expliciet uitgesloten.
+        if (p.dlssGeoSharp > 0.001f && depthOK && !sky0 && sharpSkin < 0.98f) {
+            float zGeo = linDepth(z0, p);
+            if (zGeo < 55.0f) {
+                float zR = linDepth(rawDepth(dep, uv + float2(px.x,0.0f), p), p);
+                float zL = linDepth(rawDepth(dep, uv - float2(px.x,0.0f), p), p);
+                float zD = linDepth(rawDepth(dep, uv + float2(0.0f,px.y), p), p);
+                float zU = linDepth(rawDepth(dep, uv - float2(0.0f,px.y), p), p);
+                float depthEdgeGeo = max(max(abs(zR-zGeo), abs(zL-zGeo)), max(abs(zD-zGeo), abs(zU-zGeo))) / max(zGeo, 0.1f);
+                float localGeo = lm0 - 0.25f * (l0+l1+l2+l3);
+                float contrastGeo = smoothstep(0.004f, 0.028f, abs(localGeo));
+                float edgeGeo = smoothstep(0.008f, 0.055f, depthEdgeGeo);
+                float rangeGeo = 1.0f - smoothstep(38.0f, 55.0f, zGeo);
+                float skinGeo = smoothstep(0.05f, 0.35f, 1.0f-sharpSkin);
+                float geoAmount = p.dlssGeoSharp * contrastGeo * edgeGeo * rangeGeo * skinGeo * (1.0f-speck) * (1.0f-calm);
+                c += float3(clamp(localGeo * geoAmount * 0.72f, -0.055f, 0.055f));
+            }
+        }
         // độ trong (tương phản cục bộ)
         if (p.clarity > 0.0f) {
             float around = luma(mip4);
@@ -783,6 +804,26 @@ float hudCalm(float2 uv) { return 0.0f; }
             float d = y - luma(mip4);
             float textureGate = smoothstep(0.004f, 0.025f, abs(d)) * (1.0f - smoothstep(0.10f, 0.30f, abs(d)));
             c += float3(clamp(d * p.texClarity * 0.35f, -0.035f, 0.035f) * mid * textureGate * sharpKeep * (1.0f - speck));
+        }
+        // DLSS 5 SubTex: hai dải tần luma 1.5px / 3.5px, chạy trước antiRing để không sinh viền trắng.
+        // Hạt đơn lẻ bị loại hoàn toàn qua (1-speck); không tác động bầu trời hay vùng da.
+        if (p.dlssSubTex > 0.001f && sharpKeep > 0.001f) {
+            float2 s15 = px * 1.5f;
+            float2 s35 = px * 3.5f;
+            float y15 = 0.25f * (luma(src.sample(smp, uv+float2(s15.x,0), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv-float2(s15.x,0), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv+float2(0,s15.y), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv-float2(0,s15.y), level(0.0f)).rgb));
+            float y35 = 0.25f * (luma(src.sample(smp, uv+float2(s35.x,0), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv-float2(s35.x,0), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv+float2(0,s35.y), level(0.0f)).rgb)
+                               + luma(src.sample(smp, uv-float2(0,s35.y), level(0.0f)).rgb));
+            float h15 = lm0-y15, h35 = lm0-y35;
+            float g15 = smoothstep(0.0035f,0.020f,abs(h15)) * (1.0f-smoothstep(0.075f,0.20f,abs(h15)));
+            float g35 = smoothstep(0.0045f,0.024f,abs(h35)) * (1.0f-smoothstep(0.085f,0.23f,abs(h35)));
+            float microTex = 0.62f*h15*g15 + 0.38f*h35*g35;
+            float speckBlock = 1.0f-smoothstep(0.015f,0.07f,alone);
+            c += float3(clamp(microTex * p.dlssSubTex * sharpKeep * speckBlock * 0.72f, -0.042f, 0.042f));
         }
         // Clamp luma after all existing sharpening and the new detail passes.
         if (p.antiRing > 0.001f) {
@@ -2253,6 +2294,17 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n == 33) { // DLSS 5 Ultra Sharp: kế thừa nền ánh sáng DLSS 5 Real (PC)
+        applyPreset(30);
+        gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
+        gCfg.dlssGeoSharp = 1.05f; gCfg.dlssSubTex = 1.00f;
+        gCfg.dlssSuperRes = 1.00f; gCfg.dlssTemporalSharp = 0.95f;
+        gCfg.dlssDirSharp = 0.90f; gCfg.dlssEdge = 0.95f; gCfg.dlssRayRecon = 0.95f;
+        gCfg.lumaDetail = 0.90f; gCfg.edgeCrisp = 0.65f; gCfg.texClarity = 0.55f;
+        gCfg.charDetail = 1.05f; gCfg.antiRing = 0.96f; gCfg.cas = 1.25f;
+        gCfg.sharpen = 1.55f; gCfg.fxaa = 0.0f;
+        return;
+    }
     if (n == 30) { // DLSS 5 Real (PC): preset photoreal screen-space nâng cao
         applyPreset(27);
         gCfg.dlssColorBleed = 0.18f; gCfg.dlssPBR = 0.52f;
@@ -2525,6 +2577,8 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"dlsspbr"]) gCfg.dlssPBR = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlssdepthlight"]) gCfg.dlssDepthLight = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"dlsscinematone"]) gCfg.dlssCinemaTone = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"dlssgeosharp"]) gCfg.dlssGeoSharp = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"dlsssubtex"]) gCfg.dlssSubTex = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dlsstemporalsharp"]) gCfg.dlssTemporalSharp = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dlssdirsharp"]) gCfg.dlssDirSharp = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dlssrayrecon"]) gCfg.dlssRayRecon = clampf(v, 0.0f, 1.0f);
@@ -2980,6 +3034,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
 
     ENBParams p = gCfg;
     if (p.perfMode > 0.5f) {   // bỏ các lớp làm nét / ánh sáng chồng nhau, giữ nguyên cài đặt đã lưu
+        p.dlssGeoSharp = p.dlssSubTex = 0;
         p.dlssDirSharp = p.dlssTemporalSharp = p.lumaDetail = p.edgeCrisp = p.texClarity = p.charDetail = 0;
         p.dlssSkin = p.detail = p.dlssRayRecon = p.dlssColorBleed = p.dlssPBR = p.dlssOpticalFlow = 0;
         p.dlssMicroShadow = p.dlssEdge = p.ssrtgi = p.contact = p.gi = p.star = p.streak = 0;
@@ -3202,7 +3257,7 @@ static void install(void) {
     gDefault = gCfg;
     if (iniDate()) reloadConfig();
     else if ([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]) applyText([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]);
-    else applyPreset(30);   // chưa có enb.ini thì vào sẵn DLSS 5 Real (PC)
+    else applyPreset(33);   // chưa có enb.ini thì vào sẵn DLSS 5 Ultra Sharp
     id<MTLCommandBuffer> cb = [[gDev newCommandQueue] commandBuffer];
     Class k = object_getClass(cb);
     swizzle(k, @selector(renderCommandEncoderWithDescriptor:), (IMP)h_rce, (IMP *)&o_rce);
@@ -3223,6 +3278,8 @@ static void install(void) {
 typedef struct { const char *key, *title; size_t off; float lo, hi; int cat; } MenuItem;
 #define ITEM(k, t, f, lo, hi, c) { k, t, offsetof(ENBParams, f), lo, hi, c }
 static const MenuItem kItems[] = {
+    ITEM("dlssgeosharp", "DLSS 5: khắc nét hình học", dlssGeoSharp, 0.0f, 1.5f, 0),
+    ITEM("dlsssubtex", "DLSS 5: khôi phục vân siêu nhỏ", dlssSubTex, 0.0f, 1.5f, 0),
     ITEM("renderscale", "Độ phân giải xử lý (thấp = nhẹ)", renderScale, 0.5f, 1, 4),
     ITEM("perfmode", "Chế độ mượt (1 = bật)", perfMode, 0, 1, 4),
     ITEM("chardetail", "Nét chi tiết nhân vật", charDetail, 0, 1.5f, 0),
@@ -3850,6 +3907,7 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"DLSS 5 Ultra Sharp", 33, 0x76b900, 0x312e81},
         {"DLSS 5 Real (PC)", 30, 0x7c3aed, 0x0f766e},
         {"Ultra Sharp 4K", 29, 0x0ea5e9, 0x312e81},
         {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e},
@@ -4136,10 +4194,12 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     if (self.studioActive) return;
     self.studioActive = YES;
     ENBParams before = gCfg;
-    gCfg.carFocus = 0.80f; gCfg.bokehLight = 0.65f; gCfg.bokehHex = 0.70f;
-    gCfg.fxaa = 0.0f; gCfg.dlssSuperRes = 1.0f; gCfg.cas = 1.25f; gCfg.sharpen = 1.50f;
-    gCfg.lumaDetail = 1.15f; gCfg.charDetail = 1.0f; gCfg.antiRing = 0.85f;
-    gCfg.letterbox = 0.08f; gCfg.split = 0.0f;
+    gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
+    gCfg.dlssGeoSharp = 1.15f; gCfg.dlssSubTex = 1.10f;
+    gCfg.fxaa = 0.0f; gCfg.dlssSuperRes = 1.0f; gCfg.cas = 1.25f; gCfg.sharpen = 1.55f;
+    gCfg.carFocus = 0.0f; gCfg.dof = 0.0f; gCfg.autofocus = 0.0f;
+    gCfg.bokehLight = 0.0f; gCfg.bokehHex = 0.0f; gCfg.letterbox = 0.0f;
+    gCfg.split = 0.0f;
     gCfg.envRefl = fmaxf(gCfg.envRefl, 0.45f);
     gCfg.contact = fmaxf(gCfg.contact, 0.35f);
     self.panel.hidden = YES;
