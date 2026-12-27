@@ -1,18 +1,26 @@
 name: Build ENB
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Compile Dylibs
         run: |
           mkdir -p out
-          SRC=$(ls *.m | head -n 1)
           xcrun --sdk iphoneos clang -dynamiclib -arch arm64 -fobjc-arc -O2 \
-            -framework Foundation -framework UIKit -framework Metal \
-            -framework QuartzCore -framework CoreGraphics -framework Photos \
-            "$SRC" -o out/ENB.dylib
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework QuartzCore \
+            -framework CoreGraphics \
+            ENB.m -o out/ENB.dylib
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
