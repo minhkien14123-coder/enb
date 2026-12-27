@@ -85,7 +85,7 @@ typedef struct {
     float nightContrast, nightSat, intExposure, intAO, skyZenith, horizonGlow, horizonHeight, heightFog, heightFogTop, foliageSSS, envRefl;
     float nightTrails, roadSparkle, lensDistort, bokehHex;
     float spotMeter, dryRoadRefl, weatherTint, swirlBokeh, skyLum, leafLum, warmLum, foveatedSharp, trailDecay, dlssFirefly, dlssMaterial, dlssGI, dlssTemporal, dlssSkin, dlssOpticalFlow, dlssSuperRes, dlssEdge, dlssMicroShadow;
-    float carHeadlightPool, ssrtgi, skyExposure, groundContrast, nightStars, aurora, rainbow, carFocus, dashGlow, bodycam, impactFx, waterDepthTint, cloudContrast, sodiumFix;
+    float carHeadlightPool, ssrtgi, skyExposure, groundContrast, nightStars, aurora, rainbow, carFocus, dashGlow, bodycam, impactFx, waterDepthTint, cloudContrast, sodiumFix, underLift;
     float lumaDetail, edgeCrisp, antiRing, texClarity, charDetail;
     float dlssColorBleed, dlssPBR, dlssDepthLight, dlssCinemaTone;
     float dlssTemporalSharp, dlssDirSharp, dlssRayRecon;
@@ -111,7 +111,7 @@ static ENBParams gCfg = {
     .mapL = 0.0f, .mapR = 0.0f, .mapT = 1.0f,
     .trailDecay = 0.5f,
     .skyExposure = 1.0f, .groundContrast = 1.0f,
-    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f,
+    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f, .underLift = 0.75f,
     .lumaDetail = 0.0f, .edgeCrisp = 0.0f, .antiRing = 0.0f, .texClarity = 0.0f, .charDetail = 0.65f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
@@ -131,7 +131,7 @@ static NSString *shaderSource(void) {
         float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug; float dropAmount; float dropSize; float dropSpeed; float carLag; float underglow; float glowHue; float wetRoad; float lightning; float detail; float density; float air; float star;
         float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
         float spotMeter; float dryRoadRefl; float weatherTint; float swirlBokeh; float skyLum; float leafLum; float warmLum; float foveatedSharp; float trailDecay; float dlssFirefly; float dlssMaterial; float dlssGI; float dlssTemporal; float dlssSkin; float dlssOpticalFlow; float dlssSuperRes; float dlssEdge; float dlssMicroShadow;
-        float carHeadlightPool; float ssrtgi; float skyExposure; float groundContrast; float nightStars; float aurora; float rainbow; float carFocus; float dashGlow; float bodycam; float impactFx; float waterDepthTint; float cloudContrast; float sodiumFix;
+        float carHeadlightPool; float ssrtgi; float skyExposure; float groundContrast; float nightStars; float aurora; float rainbow; float carFocus; float dashGlow; float bodycam; float impactFx; float waterDepthTint; float cloudContrast; float sodiumFix; float underLift;
         float lumaDetail; float edgeCrisp; float antiRing; float texClarity; float charDetail;
         float dlssColorBleed; float dlssPBR; float dlssDepthLight; float dlssCinemaTone;
         float dlssTemporalSharp; float dlssDirSharp; float dlssRayRecon;
@@ -367,6 +367,25 @@ float hudCalm(float2 uv) { return 0.0f; }
         float2 outside = max(max(float2(250.0f, 1060.0f) - at, at - float2(575.0f, 1290.0f)), float2(0.0f));
         float w = smoothstep(0.0f, 3.0f, length(outside));
         float3 delta = proc.sample(smp, uv, level(0.0f)).rgb - base.sample(smp, uv, level(0.0f)).rgb;
+        // Ô depth quanh mini map bị game ghi đè: không dùng kết quả tính trong ô, mượn phần chỉnh màu
+        // của các điểm ngay ngoài mép trái / phải / trên để không còn lộ khung.
+        if (w > 0.0f && at.x > 172.0f && at.x < 800.0f && at.y > 1006.0f) {
+            float k = 1290.0f;
+            float wide = k * size.x / size.y;
+            float3 dL = float3(0.0f), dR = float3(0.0f), dT = float3(0.0f);
+            for (int i = -3; i <= 3; ++i) {
+                float o = float(i) * 9.0f;
+                float2 qL = float2(166.0f / wide, (at.y + o) / k);
+                float2 qR = float2(806.0f / wide, (at.y + o) / k);
+                float2 qT = float2((at.x + o) / wide, 998.0f / k);
+                dL += proc.sample(smp, qL, level(0.0f)).rgb - base.sample(smp, qL, level(0.0f)).rgb;
+                dR += proc.sample(smp, qR, level(0.0f)).rgb - base.sample(smp, qR, level(0.0f)).rgb;
+                dT += proc.sample(smp, qT, level(0.0f)).rgb - base.sample(smp, qT, level(0.0f)).rgb;
+            }
+            float wl = 1.0f / (at.x - 171.0f), wr = 1.0f / (801.0f - at.x), wt = 1.0f / (at.y - 1005.0f);
+            wl *= wl; wr *= wr; wt *= wt;
+            delta = (dL * wl + dR * wr + dT * wt) / (7.0f * (wl + wr + wt));
+        }
         float3 c = saturate(r.rgb + delta * w);
         if (uv.y < letterbox || uv.y > 1.0f - letterbox) c = float3(0.0f);
         dst.write(float4(c, r.a), gid);
@@ -1390,22 +1409,34 @@ float hudCalm(float2 uv) { return 0.0f; }
                         }
                         // nước loang mỏng trên nóc, capo
                         float sheen = smoothstep(0.55f, 0.78f, vnoise(face * 6.0f + car.rain.x * 0.02f)) * (1.0f - side) * wetBody;
+                        float nk = smoothstep(0.15f, 0.7f, p.night);
                         c = mix(c, c * 0.92f + envCol * 0.07f, sheen);
                         if (trail > 0.0f) {
                             float3 wetC = src.sample(smp, uv + float2(across * 0.25f / max(-P0.z, 1.0f), 0.0f), level(0.0f)).rgb;
                             c = mix(c, wetC * 0.90f, trail * wetBody * 0.8f);
-                            c += envCol * (0.14f * edgeT * wetBody);
+                            c += envCol * (0.14f * edgeT * wetBody * (1.0f - 0.6f * nk));
+                            if (nk > 0.0f) {   // đêm: mép vệt nước bắt ánh đèn
+                                float3 lt = max(src.sample(smp, uv + float2(0.0f, -0.10f), level(3.0f)).rgb - 0.28f, float3(0.0f));
+                                c += lt * (edgeT * wetBody * nk * 0.9f);
+                            }
                         }
-                        c *= 1.0f - 0.25f * shadow * wetBody * (1.0f - bead);
+                        c *= 1.0f - mix(0.25f, 0.10f, nk) * shadow * wetBody * (1.0f - bead);
                         if (bead > 0.0f) {   // thấu kính nước: ảnh lật ngược, viền trên sẫm, đáy tụ sáng, một đốm nhỏ
                             float dn = saturate(length(nd));
                             float rpx = min(rad / pxM, 12.0f);
                             float3 lens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * 1.5f * px, level(0.0f)).rgb;
-                            float3 drop = mix(c, lens, 0.65f);
-                            drop *= 1.0f - 0.38f * smoothstep(0.45f, 1.0f, dn) * saturate(0.55f + 0.6f * nd.y);
-                            drop += (c * 0.35f + envCol * 0.06f) * (smoothstep(0.15f, 0.8f, -nd.y) * (1.0f - smoothstep(0.8f, 1.0f, dn)));
+                            float3 drop = mix(c, lens, mix(0.65f, 0.85f, nk));      // đêm: giọt gần như trong suốt
+                            drop *= 1.0f - mix(0.38f, 0.18f, nk) * smoothstep(0.45f, 1.0f, dn) * saturate(0.55f + 0.6f * nd.y);
+                            float low = smoothstep(0.15f, 0.8f, -nd.y) * (1.0f - smoothstep(0.8f, 1.0f, dn));
+                            drop += (c * 0.35f + envCol * 0.06f * (1.0f - nk)) * low;
                             float glint = 1.0f - smoothstep(0.08f, 0.26f, length(nd - float2(-0.30f, 0.45f)));
-                            drop += (envCol * 0.6f + 0.25f) * (glint * mix(1.0f, 0.35f, saturate(p.night)));
+                            drop += (envCol * 0.6f + 0.25f) * (glint * (1.0f - nk));
+                            if (nk > 0.0f) {   // đêm: giọt lồi thu đèn đường / đèn xe quanh nó, đúng màu đèn; chỗ tối thì gần như mất
+                                float3 lamp = src.sample(smp, uv + float2(nd.x * 0.14f / aspect, -0.09f + nd.y * 0.09f), level(2.0f)).rgb;
+                                lamp = max(lamp - 0.30f, float3(0.0f)) * 1.7f;
+                                float rimL = smoothstep(0.55f, 0.85f, dn) * (1.0f - smoothstep(0.9f, 1.0f, dn));
+                                drop += (lamp * (0.25f + 1.6f * glint + 0.9f * low + 0.5f * rimL) + mip4 * (0.9f * glint)) * nk;
+                            }
                             c = mix(c, drop, bead * wetBody);
                         }
                         if (car.info.y > 0.5f) c = mix(c, float3(0.1f, 1.0f, 0.2f), 0.45f);   // xem vùng mưa xe: xanh = đang được phủ
@@ -1819,6 +1850,11 @@ float hudCalm(float2 uv) { return 0.0f; }
             float veil = p.dehaze * 0.12f;
             c = saturate((c - veil) / (1.0f - veil));
         }
+        // mặt đường dưới gầm bị đen đặc (bóng của game + chỉnh màu): nâng lại cho còn thấy đường
+        if (p.underLift > 0.0f && shv && depthOK && !sky0 && car.cam.x > 0.01f && -P0.z < 40.0f && !onCarBody(P0, car)) {
+            float dk = 1.0f - smoothstep(0.03f, 0.30f, luma(c));
+            if (dk > 0.0f) c += float3(0.115f, 0.115f, 0.122f) * (p.underLift * underCar(P0, car) * dk * mix(1.0f, 0.35f, saturate(p.night)));
+        }
         c += c * (p.night * p.nightBright * 0.8f) * (1.0f - saturate(luma(c)));       // đêm: nâng vùng tối
         c *= float3(1.0f + 0.2f * p.red, 1.0f + 0.2f * p.green, 1.0f + 0.2f * p.blue);
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
@@ -2018,7 +2054,8 @@ static void carScript(void) {
             || gCfg.dlssColorBleed > 0 || gCfg.dlssPBR > 0 || gCfg.dlssDepthLight > 0 || gCfg.dlssCinemaTone > 0
             || gCfg.dlssTemporalSharp > 0 || gCfg.dlssDirSharp > 0 || gCfg.dlssRayRecon > 0
             || gCfg.envRefl > 0 || gCfg.heightFog > 0 || gCfg.skyZenith > 0 || gCfg.horizonGlow > 0 || gCfg.skyAmb > 0
-            || gCfg.nightTrails > 0 || gCfg.roadSparkle > 0) {
+            || gCfg.nightTrails > 0 || gCfg.roadSparkle > 0
+            || gCfg.underLift > 0 || gCfg.ao > 0 || gCfg.contact > 0) {
             float rawRain = asF(*N0(0x96695E368AD855F3ULL));
             float rain = gCfg.carAlways > 0.2f ? 1.0f : (rawRain > 0.02f ? clampf(0.45f + rawRain * 1.8f, 0.0f, 1.0f) : 0.0f);
             wet += clampf(rain - wet, -dt / 14.0f, dt / 2.0f);        // ướt nhanh, khô hẳn sau khoảng 5 phút
@@ -2051,7 +2088,8 @@ static void carScript(void) {
 
             // lấy mọi xe game đang có, giữ 16 xe gần camera nhất trong tầm nhìn
             static int all[512];
-            int total = ((wet > 0.001f && (gCfg.wetRoad > 0 || gCfg.carRain > 0)) || gCfg.underglow > 0 || gCfg.envRefl > 0 || gCfg.dryRoadRefl > 0) ? shvAllCars(all, 512) : 0;
+            int total = ((wet > 0.001f && (gCfg.wetRoad > 0 || gCfg.carRain > 0)) || gCfg.underglow > 0 || gCfg.envRefl > 0 || gCfg.dryRoadRefl > 0
+                         || gCfg.underLift > 0 || gCfg.ao > 0 || gCfg.contact > 0) ? shvAllCars(all, 512) : 0;
             int near[ENB_MAX_CARS]; float dist[ENB_MAX_CARS]; int count = 0;
             for (int k = 0; k < total && k < 512; k++) {
                 v = NV(0x3FEF770D40960D5AULL, (uint32_t)all[k], 1);
@@ -2525,6 +2563,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"impactfx"]) gCfg.impactFx = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"waterdepthtint"]) gCfg.waterDepthTint = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"cloudcontrast"]) gCfg.cloudContrast = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"underlift"]) gCfg.underLift = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"sodiumfix"]) gCfg.sodiumFix = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"sirenbounce"]) gCfg.sirenBounce = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"policespot"]) gCfg.policeSpot = clampf(v, 0.0f, 1.5f);
@@ -2964,7 +3003,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     }
     // ống kính cong dời điểm ảnh nên không ghép kiểu này được: chạy đủ độ phân giải
     float scale = (gDownPSO && gApplyPSO && p.lensDistort == 0.0f) ? clampf(p.renderScale, 0.5f, 1.0f) : 1.0f;
-    BOOL low = scale < 0.99f;
+    BOOL low = gDownPSO && gApplyPSO && p.lensDistort == 0.0f && (scale < 0.99f || p.perfMode > 0.5f);
     NSUInteger W = low ? (NSUInteger)(color.width * scale) : color.width;
     NSUInteger H = low ? (NSUInteger)(color.height * scale) : color.height;
 
@@ -3268,6 +3307,7 @@ static const MenuItem kItems[] = {
     ITEM("heat", "Hơi nóng mặt đường", heat, 0, 1, 3),
     ITEM("vhs", "Máy quay cũ VHS", vhs, 0, 1, 3),
     ITEM("contact", "Bóng tiếp xúc", contact, 0, 1, 3),
+    ITEM("underlift", "Làm sáng gầm xe", underLift, 0, 1.5f, 3),
     ITEM("rim", "Viền sáng ngược", rim, 0, 1, 3),
     ITEM("skyamb", "Ánh trời vùng tối", skyAmb, 0, 1, 3),
     ITEM("bokehlight", "Bokeh đèn", bokehLight, 0, 1, 3),
