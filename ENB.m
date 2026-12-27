@@ -350,6 +350,21 @@ float hudCalm(float2 uv) { return 0.0f; }
         }
         return false;
     }
+    // 1 = mặt đường ở dưới gầm hoặc sát thân xe: không vẽ phản chiếu ở đó (tránh in gầm xe thành mảng răng cưa)
+    float underCar(float3 W, constant Car &car) {
+        int n = min(int(car.info.x), 16);
+        float4 P1 = float4(W, 1.0f);
+        float u = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
+            float2 mid = (car.box[i].bmin.xy + car.box[i].bmax.xy) * 0.5f;
+            float2 ext = (car.box[i].bmax.xy - car.box[i].bmin.xy) * 0.5f;
+            float2 away = max(abs(q3.xy - mid) - ext, float2(0.0f));
+            float low = 1.0f - smoothstep(car.box[i].bmin.z + 0.35f, car.box[i].bmin.z + 0.70f, q3.z);
+            u = max(u, (1.0f - smoothstep(0.30f, 1.00f, length(away))) * low);
+        }
+        return u;
+    }
     float hash21(float2 i) {
         uint2 u = uint2(int2(i));
         uint h = u.x * 1597334677u ^ u.y * 3812015801u;
@@ -890,6 +905,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             float3 Vy = float3(float2(uy.x * 2.0f - 1.0f, 1.0f - uy.y * 2.0f) * k * Ly, -Ly);
             float3 N = normalize(cross((Vx - V0) * sx, (Vy - V0) * sy));
 
+            float underC = shv ? underCar(Pw, car) : 0.0f;
             // hạt sáng li ti lấy từ chính vân mặt đường nên bám theo đường, không trôi
             if (p.roadSparkle > 0.0f && L < 30.0f) {
                 float flat1 = smoothstep(0.90f, 0.97f, dot(N, upW));
@@ -900,7 +916,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             }
             // DLSS 5 (3): màu ánh sáng hắt theo hướng mặt: ngửa lên nhận trời, úp xuống nhận mặt đường
             if ((p.dlssGI * (1.0f - calm)) > 0.001f) {
-                float fadeGI = (p.dlssGI * (1.0f - calm)) * aoOpen * (1.0f - smoothstep(60.0f, 120.0f, L));
+                float fadeGI = (p.dlssGI * (1.0f - calm)) * aoOpen * (1.0f - underC) * (1.0f - smoothstep(60.0f, 120.0f, L));
                 if (fadeGI > 0.001f) {
                     float3 skyL = src.sample(smp, float2(0.5f, 0.06f), level(max(7.0f + bias, 1.0f))).rgb;
                     float3 gndL = src.sample(smp, float2(0.5f, 0.88f), level(max(6.0f + bias, 1.0f))).rgb;
@@ -923,7 +939,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float3 bounceColor = mix(groundColor, skyColor, upFacing * 0.72f);
                 bounceColor = mix(bounceColor, neighborColor, 0.42f);
                 float darkReceiver = 1.0f - smoothstep(0.08f, 0.38f, luma(c));
-                float bleedGate = aoOpen * darkReceiver * (1.0f - smoothstep(55.0f, 90.0f, L));
+                float bleedGate = aoOpen * darkReceiver * (1.0f - underC) * (1.0f - smoothstep(55.0f, 90.0f, L));
                 float3 chromaBounce = bounceColor - luma(bounceColor);
                 c += (bounceColor * 0.20f + chromaBounce * 0.16f) * (p.dlssColorBleed * bleedGate * 0.10f);
             }
@@ -976,7 +992,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             if (p.dlssRayRecon > 0.001f && L < 85.0f) {
                 float roadReflectMask = ground * saturate(p.wetRoad * 0.75f + p.dryRoadRefl * 0.25f);
                 float vehicleReflectMask = gloss * (shv && onCarBody(Pw, car) ? 1.0f : 0.45f);
-                float reflectMask = saturate(max(roadReflectMask, vehicleReflectMask))
+                float reflectMask = saturate(max(roadReflectMask * (1.0f - underC), vehicleReflectMask))
                                   * (1.0f - smoothstep(55.0f, 85.0f, L));
                 if (reflectMask > 0.001f) {
                     float3 reflectMean = (t0 + t1 + t2 + t3) * 0.25f;
@@ -1007,7 +1023,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float flatD = smoothstep(0.90f, 0.97f, dot(N, upW));
                 float fres = pow(1.0f - saturate(-dot(rd, upW)), 5.0f);
                 float dry = 1.0f - saturate(car.up.w * p.wetRoad * 1.6f);       // đã ướt thì nhường cho đường ướt
-                float w = p.dryRoadRefl * flatD * fres * dry * (1.0f - smoothstep(40.0f, 60.0f, L));
+                float w = p.dryRoadRefl * flatD * fres * dry * (1.0f - smoothstep(40.0f, 60.0f, L)) * (shv ? 1.0f - underCar(Pw, car) : 1.0f);
                 if (w > 0.002f && !(shv && onCarBody(Pw, car))) {
                     float3 Rr = reflect(rd, upW);
                     float2 eu = float2(uv.x, 0.3f);
@@ -1150,6 +1166,15 @@ float hudCalm(float2 uv) { return 0.0f; }
                     float damp = smoothstep(thr - 0.20f, thr, n);
                     float wet = flat1 * keep * saturate(car.up.w * p.wetRoad * 1.7f) * (1.0f - smoothstep(35.0f, 45.0f, -W.z));
 
+                    float cover = shv ? underCar(W, car) : 0.0f;
+                    for (int j = 1; j <= 8; ++j) {   // dự phòng khi không có dữ liệu xe: nhìn lên trên màn hình tìm vật che sát
+                        float2 qu = uv - float2(0.0f, float(j) * 0.018f);
+                        if (qu.y <= 0.0f) break;
+                        float3 D = posCar(dep, qu, aspect, p, car) - W;
+                        cover = max(cover, smoothstep(0.12f, 0.30f, dot(D, up)) * (1.0f - smoothstep(0.9f, 1.6f, length(D))));
+                    }
+                    wet *= 1.0f - cover;
+
                     float3 V = normalize(W);
                     float3 Rr = reflect(V, up);
                     float t = 0.15f + 0.02f * length(W);
@@ -1266,6 +1291,17 @@ float hudCalm(float2 uv) { return 0.0f; }
                         float wetFilm = saturate(trail + patch) * wetBody;
                         c *= 1.0f - 0.08f * wetFilm;
                         c += envCol * 0.08f * wetFilm;
+                        // Vệt nước chảy xuống theo trục đứng của xe (chỉ trên mặt đứng), đuôi vệt nằm phía trên đầu.
+                        float colW = sideUV.x * 9.0f;
+                        float colId = floor(colW);
+                        float ch = hash21(float2(colId, 61.3f));
+                        float run = fract(sideUV.y * 1.4f + car.rain.x * p.dropSpeed * (0.25f + 0.35f * ch) + ch * 7.0f);
+                        float across = fract(colW) - (0.30f + 0.40f * ch) + 0.07f * sin(sideUV.y * 23.0f + ch * 40.0f);
+                        float drip = (1.0f - smoothstep(0.03f, 0.10f, fabs(across))) * smoothstep(0.0f, 0.03f, run) *
+                            (1.0f - smoothstep(0.05f, 0.55f, run)) * step(1.0f - 0.45f * amount, hash21(float2(colId, 5.7f))) *
+                            side * fade * wetBody * rainFlow;
+                        c *= 1.0f - 0.10f * drip;
+                        c += envCol * 0.28f * drip;
                         float dropMask = saturate(bead + micro * 0.7f) * wetBody;
                         // A restrained, off-centre reflection tinted by the scene.
                         // At night avoid white dots and retain a dark transparent bead.
@@ -1644,11 +1680,11 @@ float hudCalm(float2 uv) { return 0.0f; }
         if (p.dlssCinemaTone > 0.001f) {
             float toneAmt = p.dlssCinemaTone;
             float lumIn = max(luma(c), 1e-4f);
-            float3 chroma = c / lumIn;
             float shoulder = lumIn / (1.0f + lumIn * 0.32f);
             float toe = lumIn + (0.085f - lumIn) * (1.0f - smoothstep(0.0f, 0.24f, lumIn)) * 0.10f;
             float mappedLum = mix(lumIn, max(shoulder * 1.32f, toe), toneAmt);
-            c = chroma * mappedLum;
+            float gain = min(mappedLum / lumIn, 1.32f);          // chỉ nhân màu tối đa bằng phần sáng
+            c = c * gain + (mappedLum - luma(c) * gain);             // phần nâng còn lại là xám, không đổi màu
             c = mix(c, (c - 0.18f) * 1.035f + 0.18f, toneAmt * 0.18f);
         }
         // Bộ hiệu ứng kiểu ReShade (viết riêng cho bản này). Thanh nào = 0 thì bỏ qua, không tốn máy.
@@ -1738,10 +1774,24 @@ float hudCalm(float2 uv) { return 0.0f; }
                           depth2d<float, access::read>    dep  [[texture(2)]],
                           constant Params &p                   [[buffer(0)]],
                           device float *out                    [[buffer(1)]],
+                          constant Car &car                    [[buffer(2)]],
                           uint2 gid                            [[thread_position_in_grid]])
     {
         if (gid.x >= 96u || gid.y >= 54u) return;
         float2 uv = (float2(gid) + 0.5f) / float2(96.0f, 54.0f);
+        // tự căn: ghi toạ độ dọc xe của các điểm thuộc thân xe đang theo dõi
+        float alongCar = 1e9f;
+        int fi = int(car.info.w) - 1;
+        if (fi >= 0 && fi < 16 && car.cam.x > 0.01f && p.hasDepth != 0u && depthSampleValid(uv, p) && !isSky(rawDepth(dep, uv, p), p)) {
+            float aspect = float(src.get_width()) / float(src.get_height());
+            float3 P = posCar(dep, uv, aspect, p, car);
+            float4 P1 = float4(P, 1.0f);
+            float3 q = float3(dot(car.box[fi].r0, P1), dot(car.box[fi].r1, P1), dot(car.box[fi].r2, P1));
+            float3 lo = car.box[fi].bmin.xyz, hi = car.box[fi].bmax.xyz;
+            if (-P.z < 25.0f && q.x > lo.x * 0.8f && q.x < hi.x * 0.8f && q.z > lo.z + 0.45f && q.z < hi.z + 0.2f &&
+                q.y > lo.y - 2.5f && q.y < hi.y + 2.5f) alongCar = q.y;
+        }
+        out[4u * 96u * 54u + gid.y * 96u + gid.x] = alongCar;
         float l = luma(src.sample(smp, uv, level(3.0f)).rgb);
         float sun = 0.0f;
         if (p.hasDepth != 0u && depthSampleValid(uv, p) && isSky(rawDepth(dep, uv, p), p)) sun = max(l - 0.90f, 0.0f);
@@ -1822,7 +1872,10 @@ static NSArray<NSString *> *enbImages(void) {
 // ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
 #define ENB_MAX_CARS 16
 typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4]; } ENBBox;
-typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; float ped[8][4]; } ENBCar;
+typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; float ped[8][4];
+    float fit[4];   // chỉ CPU dùng để tự căn: quãng xe đi 1 khung, độ bù đã dùng, camera cùng hướng xe, -
+} ENBCar;
+static volatile float gSync = 1.0f;   // độ bù (tính bằng khung), tự dò theo depth khi xe chạy
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } V3;
 
 static os_unfair_lock gCarLock = OS_UNFAIR_LOCK_INIT;
@@ -1923,7 +1976,7 @@ static void carScript(void) {
                     dims[slot].model = model; dims[slot].mn = mn; dims[slot].mx = mx;
                 }
                 ENBBox *b = &out.box[n];
-                // Giữ tâm hộp theo vị trí xe hiện tại, không trừ chuyển động khung trước.
+                // Theo dõi quãng xe đi trong một khung để ghép đúng với camera (xem carSync bên dưới).
                 static struct { uint64_t veh; V3 pos; CFTimeInterval at; float speed, wind; } prev[256];
                 unsigned pi = (unsigned)((veh >> 8) % 256);
                 V3 now_pos = pos, mv = {0};
@@ -1941,12 +1994,20 @@ static void carScript(void) {
                 b->bmax[3] = prev[pi].wind;
                 prev[pi].veh = veh; prev[pi].pos = now_pos; prev[pi].at = now;
                 V3 ax[3] = { r, f, u };
+                float sync = gSync;
+                float step = dot3(f, mv.x, mv.y, mv.z);
+                if (out.info[3] < 0.5f && fabsf(step) > 0.15f && n < 3) {   // xe gần nhất đang chạy: dùng để dò
+                    out.info[3] = n + 1;
+                    out.fit[0] = step; out.fit[1] = sync; out.fit[2] = dot3(f, F[0], F[1], F[2]);
+                }
                 float *rows[3] = { b->r0, b->r1, b->r2 };
                 for (int i = 0; i < 3; i++) {
                     rows[i][0] = dot3(ax[i], R[0], R[1], R[2]);
                     rows[i][1] = dot3(ax[i], U[0], U[1], U[2]);
                     rows[i][2] = -dot3(ax[i], F[0], F[1], F[2]);
-                    rows[i][3] = dot3(ax[i], cx - pos.x, cy - pos.y, cz - pos.z);
+                    // camera đọc được là của khung đã vẽ, vị trí xe là khung mới: lùi xe lại đúng quãng đi trong một khung
+                    rows[i][3] = dot3(ax[i], cx - (pos.x - sync * mv.x), cy - (pos.y - sync * mv.y),
+                                      cz - (pos.z - sync * mv.z));
                 }
                 // Kích thước cố định theo model, không nới hộp khi tăng tốc.
                 b->bmin[0] = mn.x; b->bmin[1] = mn.y; b->bmin[2] = mn.z;
@@ -1995,6 +2056,7 @@ static void carScript(void) {
             if (now - logged > 5) {
                 logged = now;
                 ENBLog(@"mưa xe: mưa %.2f, ướt %.2f, tổng %d xe, đang phủ %d, depth %d, dạng depth %d, carrain %.2f", rain, wet, total, count, (int)gHasDepth, gDepthFmt, gCfg.carRain);
+                ENBLog(@"mưa xe: tự căn %.2f khung", gSync);
             }
         }
         os_unfair_lock_lock(&gCarLock);
@@ -2224,6 +2286,11 @@ static void applyPreset(int n) {
 
 static void applyItem(NSString *key, float v);   // định nghĩa sau bảng kItems
 
+// mưa bám xe chạy hoàn toàn tự động: bỏ qua giá trị cũ còn lưu trong enb.ini
+static void autoCarRain(void) {
+    gCfg.carRain = gDefault.carRain; gCfg.dropAmount = gDefault.dropAmount; gCfg.dropSize = gDefault.dropSize;
+    gCfg.dropSpeed = gDefault.dropSpeed; gCfg.carDebug = 0; gCfg.carAlways = 0; gCfg.carLag = 0;
+}
 static void applyText(NSString *t) {
     gCfg = gDefault;
     gFov = 55.0f;
@@ -2374,6 +2441,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"maptop"]) { if (fabsf(v - 0.81f) > 0.0005f) gCfg.mapT = v; }   // 0.81 là mặc định cũ tự lưu: bỏ qua
         applyItem(k, v);   // chốt lại theo đúng khoảng của thanh trượt
     }
+    autoCarRain();
 }
 static void reloadConfig(void) {
     applyText([NSString stringWithContentsOfFile:[docDir() stringByAppendingPathComponent:@"enb.ini"]
@@ -2707,6 +2775,24 @@ static int chooseDepth(void) {
 
 static float gInterior;   // 0 = ngoài trời, 1 = trong nhà / hầm
 
+typedef struct { float step, used, view, rear, front; int ok; } ENBFit;
+static ENBFit gFit[3];
+static int cmpFloat(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+// Đuôi xe nhìn thấy phải trùng mép sau của model (nhìn từ sau) hoặc mép trước (nhìn từ trước): lệch bao nhiêu thì chỉnh bấy nhiêu.
+static void fitConsume(uint32_t idx) {
+    ENBFit f = gFit[idx];
+    if (!f.ok || fabsf(f.step) < 0.15f || fabsf(f.view) < 0.8f) return;
+    const float *d = (const float *)gProbeBuf[idx].contents + 4 * PROBE_W * PROBE_H;
+    static float v[PROBE_W * PROBE_H];
+    int n = 0;
+    for (int i = 0; i < PROBE_W * PROBE_H; i++) if (d[i] < 1e8f) v[n++] = d[i];
+    if (n < 25) return;
+    qsort(v, n, sizeof(float), cmpFloat);
+    float err = f.view > 0 ? v[(int)(n * 0.03f)] - f.rear : v[(int)(n * 0.97f)] - f.front;
+    if (fabsf(err) > 2.0f) return;
+    float want = fmaxf(-1.0f, fminf(3.0f, f.used - err / f.step));
+    gSync += fmaxf(-1.0f, fminf(1.0f, want - gSync)) * 0.08f;
+}
 static void probeConsume(uint32_t idx) {
     const float *d = (const float *)gProbeBuf[idx].contents;
     const int n = PROBE_W * PROBE_H;
@@ -2827,15 +2913,21 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     } else { gHistoryTex[0] = nil; gHistoryTex[1] = nil; gHistoryFrame = 0; }
 
     uint32_t idx = gFrame % 3;
+    ENBCar car = carSnapshot();
+    int fi = (int)car.info[3] - 1;
+    gFit[idx] = (ENBFit){0};
+    if (fi >= 0 && fi < ENB_MAX_CARS && depth)
+        gFit[idx] = (ENBFit){ car.fit[0], car.fit[1], car.fit[2], car.box[fi].bmin[1], car.box[fi].bmax[1], 1 };
     id<MTLComputeCommandEncoder> pe = [cb computeCommandEncoder];
     [pe setComputePipelineState:gProbe];
     [pe setTexture:gScratch atIndex:0];
     [pe setTexture:(depth ?: gNoDepth) atIndex:2];
     [pe setBytes:&p length:sizeof(p) atIndex:0];
     [pe setBuffer:gProbeBuf[idx] offset:0 atIndex:1];
+    [pe setBytes:&car length:sizeof(car) atIndex:2];
     [pe dispatchThreadgroups:MTLSizeMake(12, 7, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [pe endEncoding];
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { probeConsume(idx); }];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { fitConsume(idx); probeConsume(idx); }];
 
     NSUInteger hw = (color.width + 1) / 2, hh = (color.height + 1) / 2;
     if (!gAO || gAO.width != hw || gAO.height != hh) {
@@ -2874,7 +2966,6 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.lutDay = gLutOK; p.lutNight = gLutNightOK;
     if (!gLutOK && !gLutNightOK) p.lutAmt = 0;
     [ce setBytes:&p length:sizeof(p) atIndex:0];
-    ENBCar car = carSnapshot();
     [ce setBytes:&car length:sizeof(car) atIndex:1];
     NSUInteger tw = gPSO.threadExecutionWidth;
     NSUInteger th = MAX(gPSO.maxTotalThreadsPerThreadgroup / tw, (NSUInteger)1);
@@ -2935,7 +3026,7 @@ static void install(void) {
     if (af) gAOPSO = [gDev newComputePipelineStateWithFunction:af error:&err];
     if (!gPSO || !gProbe || !gAOPSO) { ENBLog(@"lỗi shader: %@", err); return; }
     for (int i = 0; i < 3; i++)
-        gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 4 * sizeof(float) options:MTLResourceStorageModeShared];
+        gProbeBuf[i] = [gDev newBufferWithLength:PROBE_W * PROBE_H * 5 * sizeof(float) options:MTLResourceStorageModeShared];
     gNoDepth = makeTex(MTLPixelFormatDepth32Float, 1, 1, MTLTextureUsageShaderRead, NO);   // dùng khi chưa có depth (menu)
     for (int k = 0; k < 2; k++)
         gHistoryOff[k] = makeTex(MTLPixelFormatRGB10A2Unorm, 1, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
@@ -2964,13 +3055,6 @@ static void install(void) {
 typedef struct { const char *key, *title; size_t off; float lo, hi; int cat; } MenuItem;
 #define ITEM(k, t, f, lo, hi, c) { k, t, offsetof(ENBParams, f), lo, hi, c }
 static const MenuItem kItems[] = {
-    ITEM("carrain", "Mưa bám thân xe", carRain, 0, 1.5f, 2),
-    ITEM("cardebug", "Xem vùng mưa xe (tô xanh)", carDebug, 0, 1, 2),
-    ITEM("dropamount", "Mật độ giọt mưa", dropAmount, 0.1f, 1.0f, 2),
-    ITEM("dropsize", "Kích thước giọt", dropSize, 0.2f, 1.5f, 2),
-    ITEM("dropspeed", "Tốc độ chảy giọt", dropSpeed, 0.0f, 2.0f, 2),
-    ITEM("carsync", "Giọt mưa bám theo xe", carSync, 0.0f, 2.0f, 2),
-    ITEM("carlag", "Bù trễ camera xoay", carLag, 0.0f, 4.0f, 2),
     ITEM("chardetail", "Nét chi tiết nhân vật", charDetail, 0, 1.5f, 0),
     ITEM("lumadetail", "Chi tiết sáng 3 tầng", lumaDetail, 0, 1.5f, 0),
     ITEM("edgecrisp", "Nét biên theo chiều sâu", edgeCrisp, 0, 1.5f, 0),
