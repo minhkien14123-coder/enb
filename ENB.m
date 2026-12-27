@@ -151,9 +151,12 @@ static NSString *shaderSource(void) {
         float wide = 1290.0f * p.vpW / p.vpH;
         float2 at = float2(uv.x * wide, uv.y * 1290.0f);
         if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
-            float zl = rawRead(d, float2(168.0f / wide, uv.y), p);
-            float zr = rawRead(d, float2(804.0f / wide, uv.y), p);
-            return mix(zl, zr, (at.x - 168.0f) / (804.0f - 168.0f));
+            // mặt đường là mặt phẳng nên depth thô biến đổi đều theo chiều dọc: kéo tiếp từ 2 điểm ngay trên ô
+            float za = rawRead(d, float2(uv.x, 940.0f / 1290.0f), p);
+            float zb = rawRead(d, float2(uv.x, 1000.0f / 1290.0f), p);
+            float step = (p.reversedZ != 0u) ? max(zb - za, 0.0f) : min(zb - za, 0.0f);
+            if (fabs(step) > 0.25f * fabs((p.reversedZ != 0u) ? zb : 1.0f - zb)) step = 0.0f;   // mép vật thể: giữ nguyên độ sâu
+            return clamp(zb + step * (at.y - 1000.0f) / 60.0f, 0.0f, 1.0f);
         }
         return rawRead(d, uv, p);
     }
@@ -225,10 +228,10 @@ static NSString *shaderSource(void) {
 // Tắt hoàn toàn vùng bảo vệ mini map: ENB xử lý đồng đều toàn màn hình.
 float mapFade(float2 uv, constant Params &p) {
     float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
-    float2 lo = float2(148.0f, 1072.0f);
-    float2 hi = float2(512.0f, 1272.0f);
+    float2 lo = float2(249.0f, 1048.0f);
+    float2 hi = float2(579.0f, 1290.0f);
     float2 outside = max(max(lo - at, at - hi), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 20.0f, length(outside));
+    return 1.0f - smoothstep(0.0f, 4.0f, length(outside));
 }
 
 // Toạ độ HUD: đổi uv sang "điểm chuẩn" theo chiều cao 1290. HUD co theo chiều cao màn hình,
@@ -292,6 +295,40 @@ float hudCalm(float2 uv) { return 0.0f; }
             c *= mix(float3(1.0f), float3(1.02f, 1.0f, 0.975f), hi);
         }
         return saturate(c);
+    }
+    // game vẽ bóng/kính bằng lưới chấm 2x2; làm nét sẽ khuếch đại thành sạn khắp màn hình
+    kernel void enb_dedot(texture2d<float, access::read>  raw [[texture(0)]],
+                          texture2d<float, access::write> out [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]])
+    {
+        int2 size = int2(raw.get_width(), raw.get_height());
+        if (int(gid.x) >= size.x || int(gid.y) >= size.y) return;
+        int2 g = int2(int(gid.x), int(gid.y));
+        float4 m = raw.read(gid);
+        if (g.x < 2 || g.y < 2 || g.x >= size.x - 2 || g.y >= size.y - 2) { out.write(m, gid); return; }
+        float3 third = float3(0.333f);
+        float3 sum = m.rgb * 4.0f;                       // lọc 3x3 kiểu lều: triệt đúng các lưới lặp 2 điểm
+        for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+            if (i == 0 && j == 0) continue;
+            sum += raw.read(uint2(g + int2(i, j))).rgb * ((i == 0 || j == 0) ? 2.0f : 1.0f);
+        }
+        float3 tent = sum / 16.0f;
+        float dev = dot(abs(m.rgb - tent), third);
+        if (dev > 0.006f && dev < 0.26f) {
+            float ne = 0.25f * (dot(abs(m.rgb - raw.read(uint2(g + int2(-1, 0))).rgb), third) + dot(abs(m.rgb - raw.read(uint2(g + int2(1, 0))).rgb), third) +
+                                dot(abs(m.rgb - raw.read(uint2(g + int2(0, -1))).rgb), third) + dot(abs(m.rgb - raw.read(uint2(g + int2(0, 1))).rgb), third));
+            float low1 = 9.0f, low2 = 9.0f;              // hai điểm cách 2 pixel giống nó nhất
+            for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+                if (i == 0 && j == 0) continue;
+                float d = dot(abs(m.rgb - raw.read(uint2(g + int2(i * 2, j * 2))).rgb), third);
+                if (d < low1) { low2 = low1; low1 = d; } else if (d < low2) low2 = d;
+            }
+            float again = 0.5f * (low1 + low2);
+            float k = smoothstep(0.006f, 0.016f, dev) * (1.0f - smoothstep(0.45f, 0.85f, again / max(ne, 1e-4f))) *
+                      (1.0f - smoothstep(0.16f, 0.26f, dev));
+            m.rgb = mix(m.rgb, tent, k);
+        }
+        out.write(m, gid);
     }
     kernel void enb_ao(texture2d<float, access::sample> src [[texture(0)]],
                        depth2d<float, access::read>    dep  [[texture(2)]],
@@ -1257,40 +1294,33 @@ float hudCalm(float2 uv) { return 0.0f; }
                         float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;
                         float amount = saturate(p.dropAmount);
                         float size = clamp(p.dropSize, 0.2f, 1.5f);
-                        float scale = 12.0f;
-                        float3 cell = q3 * scale;
-                        float3 id = floor(cell);
-                        float2 key = id.xy + float2(id.z * 37.17f, id.z * 19.31f);
-                        float seed = hash21(key + float2(19.7f, 8.1f));
-                        float3 jitter = float3(hash21(key + 7.1f), hash21(key + 31.7f), hash21(key + 57.2f));
-                        float3 delta = fract(cell) - (0.30f + jitter * 0.40f);
-                        float radius = mix(0.12f, 0.23f, seed) * min(size, 1.25f);
-                        float aa = clamp(pxM * scale * 0.55f, 0.008f, 0.10f);
-                        float dist = length(delta);
-                        float fade = 1.0f - smoothstep(0.12f, 0.32f, pxM * scale);
-                        float on = step(1.0f - 0.78f * amount, seed);
-                        float bead = (1.0f - smoothstep(max(radius-aa, 0.0f), radius+aa, dist)) * on * fade;
-                        // Soft meniscus, not an opaque plastic outline.
-                        float rim = smoothstep(radius * 0.58f, radius * 0.92f, dist) * bead;
-                        float3 mc = q3 * 24.0f;
-                        float3 mid = floor(mc);
-                        float2 mk = mid.xy + float2(mid.z * 31.71f, mid.z * 47.13f);
-                        float ms = hash21(mk + 113.4f);
-                        float3 md = fract(mc) - (0.30f + 0.40f * float3(hash21(mk + 19.3f), hash21(mk + 43.1f), hash21(mk + 72.4f)));
-                        float mr = mix(0.10f, 0.19f, ms) * min(size, 1.2f);
-                        float maa = clamp(pxM * 24.0f * 0.5f, 0.008f, 0.10f);
-                        float micro = (1.0f - smoothstep(max(mr-maa, 0.0f), mr+maa, length(md))) *
-                            step(1.0f - 0.65f * amount, ms) * (1.0f - smoothstep(0.10f, 0.26f, pxM * 24.0f));
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         float side = 1.0f - smoothstep(0.45f, 0.85f, nC.z);
                         float2 sideUV = nC.x >= nC.y ? q3.yz : q3.xz;
-                        float streakNoise = vnoise(sideUV * float2(19.0f, 2.4f) + float2(7.3f, 2.1f));
-                        float trail = smoothstep(0.70f, 0.91f, streakNoise) * side * 0.16f;
-                        float patch = smoothstep(0.45f, 0.80f, vnoise(q3.xy * 3.5f + q3.z * 1.7f)) * 0.08f;
+                        float2 face = (nC.z >= nC.x && nC.z >= nC.y) ? q3.xy : sideUV;
                         float3 envCol = mip4 + float3(0.02f, 0.025f, 0.035f) * p.night;
-                        float wetFilm = saturate(trail + patch) * wetBody;
-                        c *= 1.0f - 0.08f * wetFilm;
-                        c += envCol * 0.08f * wetFilm;
+                        float fade = 1.0f - smoothstep(0.12f, 0.32f, pxM * 12.0f);
+                        float bead = 0.0f, rim = 0.0f, glint = 0.0f;
+                        float2 bend = float2(0.0f);
+                        for (int layer = 0; layer < 2; ++layer) {
+                            float scale = layer == 0 ? 13.0f : 28.0f;
+                            float2 cell = face * scale + float(layer) * 17.3f;
+                            float2 key = floor(cell) + float2(float(ci) * 7.0f, float(layer) * 31.0f);
+                            float seed = hash21(key + float2(19.7f, 8.1f));
+                            if (seed < 1.0f - (layer == 0 ? 0.62f : 0.55f) * amount) continue;
+                            float2 delta = fract(cell) - (0.32f + 0.36f * float2(hash21(key + 7.1f), hash21(key + 31.7f)));
+                            float radius = mix(0.17f, 0.31f, hash21(key + 57.2f)) * clamp(size * 1.6f, 0.6f, 1.1f);
+                            float aa = clamp(pxM * scale * 0.7f, 0.01f, 0.12f);
+                            float dn = length(delta) / radius;
+                            float m = (1.0f - smoothstep(1.0f - aa / radius, 1.0f + aa / radius, dn)) *
+                                      (1.0f - smoothstep(0.22f, 0.45f, pxM * scale));
+                            if (m <= bead) continue;
+                            bead = m;
+                            float2 nd = delta / radius;
+                            bend = nd * radius / scale;
+                            rim = smoothstep(0.55f, 1.0f, dn) * m * (nd.y > 0.0f ? 1.0f : 0.45f);
+                            glint = (1.0f - smoothstep(0.12f, 0.45f, length(nd - float2(-0.35f, 0.40f)))) * m;
+                        }
                         // Vệt nước chảy xuống theo trục đứng của xe (chỉ trên mặt đứng), đuôi vệt nằm phía trên đầu.
                         float colW = sideUV.x * 9.0f;
                         float colId = floor(colW);
@@ -1302,14 +1332,15 @@ float hudCalm(float2 uv) { return 0.0f; }
                             side * fade * wetBody * rainFlow;
                         c *= 1.0f - 0.10f * drip;
                         c += envCol * 0.28f * drip;
-                        float dropMask = saturate(bead + micro * 0.7f) * wetBody;
-                        // A restrained, off-centre reflection tinted by the scene.
-                        // At night avoid white dots and retain a dark transparent bead.
-                        float glint = (pow(saturate(1.0f - length(delta - float3(-0.25f, 0.22f, 0.12f) * radius) / max(radius * 0.72f, 1e-4f)), 2.0f) * bead +
-                            0.45f * pow(saturate(1.0f - length(md - float3(-0.22f, 0.22f, 0.10f) * mr) / max(mr * 0.72f, 1e-4f)), 2.0f) * micro) * wetBody;
-                        float nightDim = mix(1.0f, 0.32f, saturate(p.night));
-                        c *= 1.0f - 0.07f * dropMask - 0.07f * rim * wetBody;
-                        c += envCol * glint * (0.30f * nightDim);
+                        if (bead > 0.0f) {   // giọt là thấu kính nhỏ: lật ngược cảnh, viền tối, đốm sáng
+                            float2 off = clamp(bend / max(-P0.z, 1.0f) * 2.5f, float2(-0.02f), float2(0.02f));
+                            float3 lens = src.sample(smp, uv + float2(-off.x / aspect, off.y), level(0.0f)).rgb;
+                            float k = bead * wetBody;
+                            c = mix(c, lens * 1.10f + envCol * 0.10f, k * 0.85f);
+                            c *= 1.0f - 0.38f * rim * wetBody;
+                            float nightDim = mix(1.0f, 0.35f, saturate(p.night));
+                            c += (envCol * 0.5f + float3(0.45f, 0.48f, 0.52f)) * (glint * wetBody * nightDim);
+                        }
                         if (car.info.y > 0.5f) c = mix(c, float3(0.1f, 1.0f, 0.2f), 0.45f);   // xem vùng mưa xe: xanh = đang được phủ
                         break;   // mỗi pixel chỉ tính một xe
                     }
@@ -1817,7 +1848,8 @@ typedef struct {
 } CandInfo;
 
 static id<MTLDevice>               gDev;
-static id<MTLComputePipelineState> gPSO, gProbe, gAOPSO;
+static id<MTLComputePipelineState> gPSO, gProbe, gAOPSO, gDotPSO;
+static id<MTLTexture>              gRaw;
 static id<MTLTexture>              gAO, gRays, gGlow;
 static id<MTLTexture>              gHistoryTex[2], gHistoryOff[2];   // lịch sử khung trước (đọc 1, ghi 1); Off: 1x1 khi tắt
 static uint32_t                    gHistoryFrame;
@@ -2858,13 +2890,25 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
 
     if (!sameShape(color, gScratch))
         gScratch = makeTex(color.pixelFormat, color.width, color.height,
-                           MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget, YES);
+                           MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget, YES);
     if (!gScratch) return;
+    if (gDotPSO && !sameShape(color, gRaw))
+        gRaw = makeTex(color.pixelFormat, color.width, color.height, MTLTextureUsageShaderRead, NO);
 
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
     [bl copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
              sourceSize:MTLSizeMake(color.width, color.height, 1)
-              toTexture:gScratch destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+              toTexture:(gDotPSO && gRaw ? gRaw : gScratch) destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    if (gDotPSO && gRaw) {
+        [bl endEncoding];
+        id<MTLComputeCommandEncoder> de = [cb computeCommandEncoder];
+        [de setComputePipelineState:gDotPSO];
+        [de setTexture:gRaw atIndex:0];
+        [de setTexture:gScratch atIndex:1];
+        [de dispatchThreadgroups:MTLSizeMake((color.width + 7) / 8, (color.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [de endEncoding];
+        bl = [cb blitCommandEncoder];
+    }
     [bl generateMipmapsForTexture:gScratch];
     [bl endEncoding];
 
@@ -3022,6 +3066,8 @@ static void install(void) {
     if (fn) gPSO = [gDev newComputePipelineStateWithFunction:fn error:&err];
     id<MTLFunction> pf = [lib newFunctionWithName:@"enb_probe"];
     if (pf) gProbe = [gDev newComputePipelineStateWithFunction:pf error:&err];
+    id<MTLFunction> df = [lib newFunctionWithName:@"enb_dedot"];
+    if (df) gDotPSO = [gDev newComputePipelineStateWithFunction:df error:&err];
     id<MTLFunction> af = [lib newFunctionWithName:@"enb_ao"];
     if (af) gAOPSO = [gDev newComputePipelineStateWithFunction:af error:&err];
     if (!gPSO || !gProbe || !gAOPSO) { ENBLog(@"lỗi shader: %@", err); return; }
