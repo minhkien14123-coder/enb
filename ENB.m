@@ -536,7 +536,10 @@ float hudCalm(float2 uv) { return 0.0f; }
         float3 t3 = src.sample(smp, uv + float2(px.x, 0.0f), level(0.0f)).rgb;
         float l0 = luma(t0), l1 = luma(t1), l2 = luma(t2), l3 = luma(t3), lm0 = luma(m0);
         float lmRaw = lm0;
-        float calm = hudCalm(float2(uv.x * aspect * (1290.0f / 2796.0f), uv.y));
+        // Bảo vệ HUD mini map khỏi toàn bộ các lớp tăng nét: preset Ultra Sharp
+        // không được khuếch đại sai khác depth/texture quanh ô HUD thành một khung chữ nhật.
+        // mapFade dùng cùng hệ tọa độ HUD đã hiệu chỉnh cho mọi tỉ lệ màn hình.
+        float calm = max(hudCalm(float2(uv.x * aspect * (1290.0f / 2796.0f), uv.y)), mapFade(uv, p));
         float3 nw = m0, ne = m0, sw = m0, se = m0;   // 4 góc chéo, đọc một lần cho cả 3 lớp DLSS
         bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || ((p.dlssTemporal * (1.0f - calm)) > 0.001f && p.historyOK != 0u);
         if (needDiag) {
