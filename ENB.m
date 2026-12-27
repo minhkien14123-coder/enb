@@ -1385,7 +1385,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                     if (inBody) {
                         float pxM = max(-Pw.z, 0.5f) * (shv ? car.cam.x : p.tanHalfFovY) * 2.0f * px.y;
                         float amount = saturate(p.dropAmount);
-                        float size = clamp(p.dropSize, 0.2f, 1.5f);
+                        float size = 0.60f;
                         float3 nC = shv
                             ? abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)))
                             : abs(nS);
@@ -1397,17 +1397,17 @@ float hudCalm(float2 uv) { return 0.0f; }
 
                         // Ceramic beading: hạt cố định trên sơn, không trượt tọa độ theo thời gian.
                         for (int layer = 0; layer < 3; ++layer) {
-                            float scale = layer == 0 ? 24.0f : (layer == 1 ? 44.0f : 78.0f);
+                            float scale = layer == 0 ? 15.0f : (layer == 1 ? 30.0f : 58.0f);
                             float2 cell = face * scale + float(layer) * 19.17f;
                             float2 key = floor(cell) + float2(float(ci) * 7.0f, float(layer) * 31.0f);
                             float clump = vnoise(face * (layer == 0 ? 4.0f : (layer == 1 ? 7.0f : 12.0f)) + float(layer) * 9.0f);
                             float roofWind = 1.0f - 0.72f * smoothstep(0.10f, 0.65f, wind) * (1.0f - side);
-                            float density = (layer == 0 ? 0.62f : (layer == 1 ? 0.56f : 0.50f)) *
-                                            amount * (0.18f + 1.58f * clump) *
+                            float density = (layer == 0 ? 0.72f : (layer == 1 ? 0.68f : 0.62f)) *
+                                            amount * (0.28f + 1.55f * clump) *
                                             mix(1.0f, roofWind, layer == 0 ? 1.0f : 0.55f);
                             if (hash21(key + float2(19.7f, 8.1f)) > density) continue;
 
-                            float rm = size * (layer == 0 ? 0.026f : (layer == 1 ? 0.014f : 0.0075f));
+                            float rm = size * (layer == 0 ? 0.044f : (layer == 1 ? 0.025f : 0.013f));
                             rm *= mix(0.62f, 1.16f, hash21(key + 57.2f));
                             float r = min(rm * scale, 0.36f);
                             float2 d = fract(cell) - (0.34f + 0.32f * float2(hash21(key + 7.1f), hash21(key + 31.7f)));
@@ -1416,8 +1416,8 @@ float hudCalm(float2 uv) { return 0.0f; }
                                                            40.0f * hash21(key + 3.3f));
                             float dn = length(d) / max(r, 1e-5f) * wob;
                             float aa = clamp(pxM * scale / max(r, 1e-5f) * 0.8f, 0.04f, 0.60f);
-                            float visibility = smoothstep(1.3f, 2.4f, pxM * scale / max(r, 1e-5f));
-                            float vis = visibility * roofWind;
+                            float visibility = 1.0f - smoothstep(2.4f, 4.5f, pxM * scale / max(r, 1e-5f));
+                            float vis = visibility;
                             float m = (1.0f - smoothstep(1.0f - aa, 1.0f + aa, dn)) * vis;
                             if (m > bead) { bead = m; nd = d / max(r, 1e-5f); rad = r / scale; }
                         }
@@ -1477,16 +1477,16 @@ float hudCalm(float2 uv) { return 0.0f; }
                             float dn = saturate(length(nd));
                             float rpx = min(rad / max(pxM, 1e-5f), 12.0f);
                             float3 lens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * 2.2f * px, level(0.0f)).rgb;
-                            float3 drop = mix(c, lens, 0.95f);
-                            float glint = 1.0f - smoothstep(0.05f, 0.18f, length(nd - float2(-0.28f, 0.42f)));
+                            float3 drop = mix(c, lens, 0.94f);
+                            float glint = 1.0f - smoothstep(0.06f, 0.24f, length(nd - float2(-0.28f, 0.42f)));
                             float rimL = smoothstep(0.68f, 0.94f, dn) * (1.0f - smoothstep(0.94f, 1.0f, dn));
                             float shadow = (1.0f - smoothstep(0.82f, 1.0f, dn)) *
                                            smoothstep(0.05f, 0.80f, -nd.y);
                             float3 skySpec = max(mip4 - 0.42f, float3(0.0f));
                             float dayMask = 1.0f - nk;
-                            drop += skySpec * (0.48f * glint * dayMask);
-                            drop += (skySpec * 0.22f + 0.035f) * rimL * dayMask;
-                            drop *= 1.0f - shadow * 0.45f;
+                            drop += (skySpec * 0.65f + 0.14f) * glint * dayMask;
+                            drop += skySpec * 0.28f * rimL * dayMask;
+                            drop *= 1.0f - shadow * 0.52f;
                             // Ban đêm không phủ sáng nền giọt; chỉ phản xạ màu nguồn sáng xung quanh.
                             float nightLamp = nk * lampEnergy;
                             drop += lampColor * (rimL * 0.22f + glint * 0.30f) * nightLamp;
@@ -2412,7 +2412,7 @@ static void applyText(NSString *t) {
         float v = kv[1].floatValue;
         if ([k isEqualToString:@"carrain"]) gCfg.carRain = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dropamount"]) gCfg.dropAmount = clampf(v, 0.1f, 1.0f);
-        else if ([k isEqualToString:@"dropsize"]) gCfg.dropSize = clampf(v, 0.2f, 1.5f);
+        else if ([k isEqualToString:@"dropsize"]) gCfg.dropSize = 0.60f;
         else if ([k isEqualToString:@"dropspeed"]) gCfg.dropSpeed = clampf(v, 0.0f, 2.0f);
         else if ([k isEqualToString:@"cardebug"]) gCfg.carDebug = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"carsync"]) gCfg.carSync = clampf(v, 0.0f, 2.0f);
