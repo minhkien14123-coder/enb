@@ -456,9 +456,9 @@ float hudCalm(float2 uv) { return 0.0f; }
             float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
             float2 mid = (car.box[i].bmin.xy + car.box[i].bmax.xy) * 0.5f;
             float2 ext = (car.box[i].bmax.xy - car.box[i].bmin.xy) * 0.5f;
-            float2 away = max(abs(q3.xy - mid) - ext, float2(0.0f));
-            float low = 1.0f - smoothstep(car.box[i].bmin.z + 0.35f, car.box[i].bmin.z + 0.70f, q3.z);
-            u = max(u, (1.0f - smoothstep(0.30f, 1.00f, length(away))) * low);
+            float2 away = max(abs(q3.xy - mid) - (ext - float2(0.14f)), float2(0.0f));
+            float low = 1.0f - smoothstep(car.box[i].bmin.z + 0.20f, car.box[i].bmin.z + 0.45f, q3.z);
+            u = max(u, (1.0f - smoothstep(0.00f, 0.12f, length(away))) * low);
         }
         return u;
     }
@@ -1876,7 +1876,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         // mặt đường dưới gầm bị đen đặc (bóng của game + chỉnh màu): nâng lại cho còn thấy đường
         if (p.underLift > 0.0f && shv && depthOK && !sky0 && car.cam.x > 0.01f && -P0.z < 40.0f && !onCarBody(P0, car)) {
             float dk = 1.0f - smoothstep(0.03f, 0.30f, luma(c));
-            if (dk > 0.0f) c += float3(0.115f, 0.115f, 0.122f) * (p.underLift * underCar(P0, car) * dk * mix(1.0f, 0.35f, saturate(p.night)));
+            if (dk > 0.0f) c += float3(0.085f, 0.088f, 0.095f) * (p.underLift * underCar(P0, car) * dk * mix(1.0f, 0.35f, saturate(p.night)));
         }
         c += c * (p.night * p.nightBright * 0.8f) * (1.0f - saturate(luma(c)));       // đêm: nâng vùng tối
         c *= float3(1.0f + 0.2f * p.red, 1.0f + 0.2f * p.green, 1.0f + 0.2f * p.blue);
