@@ -14,7 +14,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld llvm git
-          git clone --depth=1 https://github.com /tmp/sdks
+          REPO="theos/sdks.git"
+          git clone --depth=1 "https://github.com{REPO}" /tmp/sdks
 
       - name: Compile Dylibs
         run: |
