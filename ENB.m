@@ -111,7 +111,7 @@ static ENBParams gCfg = {
     .mapL = 0.0f, .mapR = 0.0f, .mapT = 1.0f,
     .trailDecay = 0.5f,
     .skyExposure = 1.0f, .groundContrast = 1.0f,
-    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f, .underLift = 0.75f,
+    .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .bodycam = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f, .underLift = 0.00f,
     .lumaDetail = 0.0f, .edgeCrisp = 0.0f, .antiRing = 0.0f, .texClarity = 0.0f, .charDetail = 0.65f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
@@ -456,7 +456,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             float3 q3 = float3(dot(car.box[i].r0, P1), dot(car.box[i].r1, P1), dot(car.box[i].r2, P1));
             float2 mid = (car.box[i].bmin.xy + car.box[i].bmax.xy) * 0.5f;
             float2 ext = (car.box[i].bmax.xy - car.box[i].bmin.xy) * 0.5f;
-            float2 away = max(abs(q3.xy - mid) - (ext - float2(0.14f)), float2(0.0f));
+            float2 away = max(abs(q3.xy - mid) - (ext - float2(0.15f)), float2(0.0f));
             float low = 1.0f - smoothstep(car.box[i].bmin.z + 0.20f, car.box[i].bmin.z + 0.45f, q3.z);
             u = max(u, (1.0f - smoothstep(0.00f, 0.12f, length(away))) * low);
         }
@@ -1434,7 +1434,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                             c = mix(c, wetC * 0.92f, trail * wetBody * 0.78f);
                             c += envCol * (0.10f * edgeT * wetBody * (1.0f - 0.6f * nk));
                         }
-                        c *= 1.0f - mix(0.22f, 0.06f, nk) * shadow * wetBody * (1.0f - bead);
+                        c *= 1.0f - mix(0.22f, 0.015f, nk) * shadow * wetBody * (1.0f - bead);
                         if (bead > 0.0f) {
                             float dn = saturate(length(nd));
                             float rpx = min(rad / max(pxM, 1e-5f), 12.0f);
@@ -1445,17 +1445,17 @@ float hudCalm(float2 uv) { return 0.0f; }
                             drop *= 1.0f - mix(0.30f, 0.06f, nk) * upperRim;
                             float low = smoothstep(0.12f, 0.82f, -nd.y) *
                                         (1.0f - smoothstep(0.78f, 1.0f, dn));
-                            float3 caustic = c * (0.12f + 0.10f * (1.0f - nk)) +
-                                             envCol * (0.045f * (1.0f - nk));
+                            float3 caustic = c * (0.10f + 0.06f * (1.0f - nk)) +
+                                             envCol * mix(0.045f, 0.12f, nk);
                             drop += caustic * low;
                             float glint = 1.0f - smoothstep(0.07f, 0.23f, length(nd - float2(-0.30f, 0.45f)));
                             float3 skySpec = max(mip4 - 0.48f, float3(0.0f));
                             drop += (skySpec * 0.45f + 0.12f) * glint * (1.0f - 0.35f * nk);
-
                             // Ban đêm: vùng tối gần như trong suốt; chỉ bắt màu nguồn sáng thực sự lân cận.
                             float3 lamp = src.sample(smp, uv + float2(nd.x * 0.14f / aspect, -0.09f + nd.y * 0.09f), level(2.0f)).rgb;
                             float lampEnergy = saturate((luma(lamp) - 0.24f) * 1.8f);
                             float3 lampColor = max(lamp - 0.20f, float3(0.0f));
+                            drop += lampColor * (0.10f + 0.18f * nk) * smoothstep(0.35f, 0.85f, dn);
                             float rimL = smoothstep(0.48f, 0.84f, dn) * (1.0f - smoothstep(0.88f, 1.0f, dn));
                             float nightMask = nk * lampEnergy;
                             drop += lampColor * (0.16f * rimL + 0.34f * glint + 0.20f * low) * nightMask;
@@ -1874,7 +1874,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             c = saturate((c - veil) / (1.0f - veil));
         }
         // mặt đường dưới gầm bị đen đặc (bóng của game + chỉnh màu): nâng lại cho còn thấy đường
-        if (p.underLift > 0.0f && shv && depthOK && !sky0 && car.cam.x > 0.01f && -P0.z < 40.0f && !onCarBody(P0, car)) {
+        if (false && p.underLift > 0.0f && shv && depthOK && !sky0 && car.cam.x > 0.01f && -P0.z < 40.0f && !onCarBody(P0, car)) {
             float dk = 1.0f - smoothstep(0.03f, 0.30f, luma(c));
             if (dk > 0.0f) c += float3(0.085f, 0.088f, 0.095f) * (p.underLift * underCar(P0, car) * dk * mix(1.0f, 0.35f, saturate(p.night)));
         }
@@ -3520,7 +3520,7 @@ static NSString *convertFX(NSString *text, int *count) {
 
 @implementation ENBMenu
 
-- (UIColor *)mint:(CGFloat)a { return [UIK(UIColor) colorWithRed:0.36 green:0.92 blue:0.76 alpha:a]; }
+- (UIColor *)mint:(CGFloat)a { return [UIK(UIColor) colorWithRed:0.055 green:0.647 blue:0.914 alpha:a]; }
 
 - (UILabel *)label:(NSString *)text frame:(CGRect)f {
     UILabel *l = [[UIK(UILabel) alloc] initWithFrame:f];
@@ -3557,7 +3557,7 @@ static NSString *convertFX(NSString *text, int *count) {
 - (void)gradient:(UIView *)v from:(uint32_t)a to:(uint32_t)b radius:(CGFloat)r {
     CAGradientLayer *g = [CAGradientLayer layer];
     g.frame = v.bounds;
-    g.colors = @[(__bridge id)[self rgb:a a:1].CGColor, (__bridge id)[self rgb:b a:1].CGColor];
+    g.colors = @[(__bridge id)[self rgb:0x111827 a:0.96].CGColor, (__bridge id)[self rgb:0x090D16 a:0.96].CGColor];
     g.startPoint = CGPointMake(0, 0);
     g.endPoint = CGPointMake(1, 1);
     g.cornerRadius = r;
@@ -3602,43 +3602,32 @@ static NSString *convertFX(NSString *text, int *count) {
     [b addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
     CGFloat n = MIN(f.size.width, f.size.height);
     b.backgroundColor = [UIK(UIColor) colorWithWhite:0.08 alpha:0.05];
-    b.layer.cornerRadius = n / 2.0;
-    b.layer.borderWidth = 1.2;
-    b.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.05].CGColor;
+    b.layer.cornerRadius = 15.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.25].CGColor;
     b.layer.shadowColor = [UIK(UIColor) blackColor].CGColor;
     b.layer.shadowOpacity = 0.35;
     b.layer.shadowRadius = 4;
     b.layer.shadowOffset = CGSizeMake(0, 2);
     b.layer.shadowPath = [UIK(UIBezierPath) bezierPathWithOvalInRect:b.bounds].CGPath;
     b.accessibilityLabel = @"Mở menu chỉnh sửa ENB";
-    // Biểu tượng ba thanh tinh chỉnh, không dùng chữ.
-    CGFloat w = f.size.width, h = f.size.height;
-    UIBezierPath *lines = [UIK(UIBezierPath) bezierPath];
-    UIBezierPath *knobs = [UIK(UIBezierPath) bezierPath];
-    CGFloat positions[3] = {0.40, 0.63, 0.46};
-    for (int i = 0; i < 3; i++) {
-        CGFloat y = h * (0.32 + i * 0.18);
-        CGFloat x = w * positions[i];
-        CGFloat r = n * 0.065;
-        [lines moveToPoint:CGPointMake(w * 0.24, y)];
-        [lines addLineToPoint:CGPointMake(x - r, y)];
-        [lines moveToPoint:CGPointMake(x + r, y)];
-        [lines addLineToPoint:CGPointMake(w * 0.76, y)];
-        [knobs appendPath:[UIK(UIBezierPath) bezierPathWithOvalInRect:CGRectMake(x-r, y-r, 2*r, 2*r)]];
-    }
-    CAShapeLayer *icon = [CAShapeLayer layer];
-    icon.frame = b.bounds;
-    icon.path = lines.CGPath;
-    icon.fillColor = nil;
-    icon.strokeColor = [UIK(UIColor) whiteColor].CGColor;
-    icon.lineWidth = n * 0.035;
-    icon.lineCap = kCALineCapRound;
-    [b.layer addSublayer:icon];
-    CAShapeLayer *dots = [CAShapeLayer layer];
-    dots.frame = b.bounds;
-    dots.path = knobs.CGPath;
-    dots.fillColor = [UIK(UIColor) whiteColor].CGColor;
-    [b.layer addSublayer:dots];
+    b.frame = CGRectMake(f.origin.x, f.origin.y, 64.0, 30.0);
+    b.layer.cornerRadius = 15.0;
+    UIVisualEffectView *pillGlass = [[UIK(UIVisualEffectView) alloc] initWithEffect:
+        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    pillGlass.frame = b.bounds;
+    pillGlass.userInteractionEnabled = NO;
+    pillGlass.layer.cornerRadius = 15.0;
+    pillGlass.clipsToBounds = YES;
+    [b insertSubview:pillGlass atIndex:0];
+    [b setTitle:@"ENB" forState:UIControlStateNormal];
+    b.titleLabel.font = [UIK(UIFont) boldSystemFontOfSize:13];
+    b.titleEdgeInsets = UIEdgeInsetsMake(0, -7, 0, 8);
+    UIView *statusDot = [[UIView alloc] initWithFrame:CGRectMake(47, 11, 7, 7)];
+    statusDot.backgroundColor = [self rgb:0x22C55E a:1.0];
+    statusDot.layer.cornerRadius = 3.5;
+    statusDot.tag = 98421;
+    [b addSubview:statusDot];
     return b;
 }
 
@@ -3704,7 +3693,12 @@ static const uint32_t kHue[8][2] = {
 }
 - (CGFloat)row:(int)i y:(CGFloat)y in:(UIScrollView *)pg {
     CGFloat w = pg.bounds.size.width;
-    UIButton *name = [self buttonTitle:@(kItems[i].title) frame:CGRectMake(4, y + 2, w - 90, 20) action:@selector(resetItem:)];
+    UIView *sliderCard = [[UIView alloc] initWithFrame:CGRectMake(2, y, w - 4, 48)];
+    sliderCard.backgroundColor = [UIK(UIColor) colorWithWhite:1 alpha:0.045];
+    sliderCard.layer.cornerRadius = 10.0;
+    sliderCard.userInteractionEnabled = NO;
+    [pg addSubview:sliderCard];
+    UIButton *name = [self buttonTitle:@(kItems[i].title) frame:CGRectMake(8, y + 1, w - 98, 20) action:@selector(resetItem:)];
     name.backgroundColor = nil;
     name.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     name.tag = i;
@@ -3712,16 +3706,16 @@ static const uint32_t kHue[8][2] = {
     UILabel *v = [self label:@"" frame:CGRectMake(w - 84, y + 2, 80, 20)];
     v.textAlignment = NSTextAlignmentRight;
     v.font = [UIK(UIFont) fontWithName:@"Menlo-Bold" size:12];
-    v.textColor = [self rgb:kHue[self.hue][0] a:1];
+    v.textColor = [self rgb:0x0EA5E9 a:1];
     [pg addSubview:v];
-    UIButton *minus = [self icon:@"−" frame:CGRectMake(2, y + 24, 30, 26) action:@selector(step:) in:pg];
-    UIButton *plus = [self icon:@"+" frame:CGRectMake(w - 32, y + 24, 30, 26) action:@selector(step:) in:pg];
+    UIButton *minus = [self icon:@"−" frame:CGRectMake(w - 57, y + 1, 24, 24) action:@selector(step:) in:pg];
+    UIButton *plus = [self icon:@"+" frame:CGRectMake(w - 29, y + 1, 24, 24) action:@selector(step:) in:pg];
     minus.tag = -(i + 1); plus.tag = i + 1;
-    UISlider *sl = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(38, y + 23, w - 76, 28)];
+    UISlider *sl = [[UIK(UISlider) alloc] initWithFrame:CGRectMake(8, y + 24, w - 16, 20)];
     sl.minimumValue = kItems[i].lo;
     sl.maximumValue = kItems[i].hi;
     sl.tag = i;
-    sl.minimumTrackTintColor = [self rgb:kHue[self.hue][0] a:1];
+    sl.minimumTrackTintColor = [self rgb:0x0EA5E9 a:1];
     sl.maximumTrackTintColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14];
     [sl setThumbImage:[self thumb] forState:UIControlStateNormal];
     [sl addTarget:self action:@selector(slide:) forControlEvents:UIControlEventValueChanged];
@@ -3743,10 +3737,10 @@ static const uint32_t kHue[8][2] = {
     CGFloat ww = win.bounds.size.width, wh = win.bounds.size.height;
     self.built = win.bounds.size;
     UIEdgeInsets safe = win.safeAreaInsets;
-    CGFloat W = MIN(ww - 16, MAX(ww * 0.54, 360));
-    CGFloat H = MIN(wh * 0.86, wh - 16);
+    CGFloat W = MIN(370.0, MAX(350.0, ww * 0.42));
+    CGFloat H = MIN(wh * 0.88, wh - 16);
 
-    self.button = [self orbButton:CGRectMake(ww - 60, 9, 50, 50)];
+    self.button = [self orbButton:CGRectMake(ww - 78, 9, 64, 30)];
     float bx = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonX"];
     float by = [NSUserDefaults.standardUserDefaults floatForKey:@"enbButtonY"];
     if (bx > 0 && by > 0 && bx < ww && by < wh) self.button.center = CGPointMake(bx, by);
@@ -3754,24 +3748,25 @@ static const uint32_t kHue[8][2] = {
 
     // nửa phải màn hình, nửa trái để trống nhìn nhân vật / xe
     self.panel = [[UIK(UIView) alloc] initWithFrame:CGRectMake(ww - W - MAX(8, safe.right * 0.5), (wh - H) / 2, W, H)];
-    self.panel.layer.cornerRadius = 22;
+    self.panel.backgroundColor = [self rgb:0x090D16 a:0.84];
+    self.panel.layer.cornerRadius = 20;
     self.panel.layer.borderWidth = 1;
-    self.panel.layer.borderColor = [self rgb:0x5CEBBF a:0.55].CGColor;
+    self.panel.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14].CGColor;
     self.panel.clipsToBounds = YES;
     self.panel.hidden = YES;
     UIVisualEffectView *glass = [[UIK(UIVisualEffectView) alloc] initWithEffect:
         [UIK(UIBlurEffect) effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     glass.frame = self.panel.bounds;
     [self.panel addSubview:glass];
-    UIView *tint = [[UIK(UIView) alloc] initWithFrame:self.panel.bounds];
-    tint.userInteractionEnabled = NO;
-    tint.alpha = 0.75;
-    [self gradient:tint from:0x3b0764 to:0x082f49 radius:22];
-    self.back = (CAGradientLayer *)tint.layer.sublayers.firstObject;
-    [self.panel addSubview:tint];
+    self.back = nil;
+    UIView *glassTint = [[UIView alloc] initWithFrame:self.panel.bounds];
+    glassTint.userInteractionEnabled = NO;
+    glassTint.backgroundColor = [self rgb:0x090D16 a:0.84];
+    [self.panel addSubview:glassTint];
+    [self.panel sendSubviewToBack:glassTint];
 
-    // header 50pt
-    UILabel *logo = [self label:@"AURORA • ENB" frame:CGRectMake(14, 12, 104, 26)];
+    // Header kính tối giản 44pt.
+    UILabel *logo = [self label:@"ENB • DLSS 5" frame:CGRectMake(14, 9, 112, 26)];
     logo.font = [UIK(UIFont) boldSystemFontOfSize:15];
     [self.panel addSubview:logo];
     self.info = [self label:@"" frame:CGRectMake(118, 14, MAX(W - 118 - 184, 40), 22)];
@@ -3794,10 +3789,10 @@ static const uint32_t kHue[8][2] = {
     [self icon:@"✕" frame:CGRectMake(W - 48, 9, 32, 32) action:@selector(toggle) in:self.panel];
 
     // thanh tab dạng viên thuốc, cuộn ngang
-    UIScrollView *bar = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(10, 50, W - 20, 40)];
+    UIScrollView *bar = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(10, 44, W - 20, 40)];
     bar.showsHorizontalScrollIndicator = NO;
     [self.panel addSubview:bar];
-    NSArray<NSString *> *tabNames = @[@"✦ Preset", @"◐ Màu sắc", @"☀ Ánh sáng", @"◎ Độ nét", @"❖ Hệ thống"];
+    NSArray<NSString *> *tabNames = @[@"Preset", @"Màu sắc", @"Ánh sáng", @"DLSS & Nét", @"Hệ thống"];
     CGFloat tw = MAX((W - 20 - 24) / 5, 84);
     self.pages = [NSMutableArray array];
     self.tabs = [NSMutableArray array];
@@ -3973,12 +3968,13 @@ static const uint32_t kHue[8][2] = {
 - (void)tab:(UIButton *)b {
     int n = (int)b.tag;
     self.back.colors = @[(__bridge id)[self rgb:kHue[n][1] a:1].CGColor, (__bridge id)[self rgb:0x0b1020 a:1].CGColor];
-    self.panel.layer.borderColor = [self rgb:kHue[n][0] a:0.8].CGColor;
+    self.panel.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14].CGColor;
     for (int t = 0; t < 5; t++) {
         BOOL on = t == b.tag;
         self.pages[t].hidden = !on;
-        self.tabs[t].backgroundColor = [self rgb:kHue[t][0] a:on ? 1 : 0.22];
-        [self.tabs[t] setTitleColor:on ? [UIK(UIColor) blackColor] : [UIK(UIColor) whiteColor] forState:UIControlStateNormal];
+        self.tabs[t].backgroundColor = on ? [self rgb:0x0EA5E9 a:1.0] : [UIK(UIColor) colorWithWhite:1 alpha:0.06];
+        self.tabs[t].titleLabel.font = [UIK(UIFont) boldSystemFontOfSize: self.tabs[t].titleLabel.font.pointSize];
+        [self.tabs[t] setTitleColor:on ? [UIK(UIColor) whiteColor] : [UIK(UIColor) colorWithWhite:0.78 alpha:1.0] forState:UIControlStateNormal];
     }
 }
 // menu to nên lúc kéo thanh trượt / xem gốc thì làm trong suốt để thấy hình
@@ -4060,6 +4056,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         b.alpha = on ? 1.0 : 0.5;
     }
     self.power.on = gCfg.enable > 0.5f;
+    UIView *statusDot = [self.button viewWithTag:98421];
+    statusDot.backgroundColor = [self rgb:(gCfg.enable > 0.5f ? 0x22C55E : 0xEF4444) a:(gCfg.enable > 0.5f ? 1.0 : 0.55)];
     for (int i = 0; i < (int)self.sliders.count; i++) [self show:i];
     for (UIButton *b in self.lookTiles) {
         BOOL on = b.tag == (int)(gCfg.lookId + 0.5f);
