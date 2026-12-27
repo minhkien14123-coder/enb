@@ -235,13 +235,15 @@ static NSString *shaderSource(void) {
         return float4(bounce * (0.25f * fade), saturate(sum * 0.25f) * fade);
     }
 
-// Tắt hoàn toàn vùng bảo vệ mini map: ENB xử lý đồng đều toàn màn hình.
+// Bảo vệ mini map khỏi các lớp hậu kỳ để không tạo khung chữ nhật quanh HUD.
 float mapFade(float2 uv, constant Params &p) {
+    // Vung bao ve rong hon khung minimap that, co feather de tranh lo vien hinh chu nhat.
+    // He toa do chuan 2796x1290; mo rong ca trai/phai/phia tren va lam mem 18px.
     float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
-    float2 lo = float2(250.0f, 1060.0f);
-    float2 hi = float2(575.0f, 1290.0f);
+    float2 lo = float2(220.0f, 1038.0f);
+    float2 hi = float2(610.0f, 1290.0f);
     float2 outside = max(max(lo - at, at - hi), float2(0.0f));
-    return 1.0f - smoothstep(0.0f, 4.0f, length(outside));
+    return 1.0f - smoothstep(0.0f, 18.0f, length(outside));
 }
 
 // Toạ độ HUD: đổi uv sang "điểm chuẩn" theo chiều cao 1290. HUD co theo chiều cao màn hình,
@@ -2297,15 +2299,34 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
-    if (n == 33) { // DLSS 5 Ultra Sharp: kế thừa nền ánh sáng DLSS 5 Real (PC)
-        applyPreset(30);
+    if (n == 33) { // DLSS 5 Natural Detail: tự nhiên, ưu tiên FPS ổn định
+        // Giữ nền màu Photoreal trung tính, không cộng thêm LUT hoặc tăng bão hòa.
+        applyPreset(26);
+        // Giữ nguyên 100% độ phân giải gốc; không downsample/upscale.
+        // Các hiệu ứng nặng đã được tiết chế riêng trong preset bên dưới.
         gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
-        gCfg.dlssGeoSharp = 1.05f; gCfg.dlssSubTex = 1.00f;
-        gCfg.dlssSuperRes = 1.00f; gCfg.dlssTemporalSharp = 0.95f;
-        gCfg.dlssDirSharp = 0.90f; gCfg.dlssEdge = 0.95f; gCfg.dlssRayRecon = 0.95f;
-        gCfg.lumaDetail = 0.90f; gCfg.edgeCrisp = 0.65f; gCfg.texClarity = 0.55f;
-        gCfg.charDetail = 1.05f; gCfg.antiRing = 0.96f; gCfg.cas = 1.25f;
-        gCfg.sharpen = 1.55f; gCfg.fxaa = 0.0f;
+        // Tái tạo vừa phải: bỏ optical-flow dò nhiều mẫu và ray reconstruction nặng.
+        gCfg.dlssTemporal = 0.30f; gCfg.dlssOpticalFlow = 0.0f;
+        gCfg.dlssFirefly = 0.35f; gCfg.dlssEdge = 0.30f;
+        gCfg.dlssSuperRes = 0.28f; gCfg.dlssTemporalSharp = 0.0f;
+        gCfg.dlssDirSharp = 0.0f; gCfg.dlssRayRecon = 0.0f;
+        gCfg.dlssGeoSharp = 0.0f; gCfg.dlssSubTex = 0.0f;
+        gCfg.dlssGI = 0.18f; gCfg.dlssPBR = 0.0f;
+        gCfg.dlssDepthLight = 0.10f; gCfg.dlssCinemaTone = 0.08f;
+        // Một lớp nét nhẹ; không dùng nhiều bộ sharpen cùng lúc.
+        gCfg.lumaDetail = 0.0f; gCfg.edgeCrisp = 0.0f;
+        gCfg.texClarity = 0.0f; gCfg.charDetail = 0.0f;
+        gCfg.antiRing = 0.75f; gCfg.cas = 0.28f;
+        gCfg.sharpen = 0.88f; gCfg.fxaa = 0.10f;
+        // Màu Photoreal có chiều sâu: giảm cảm giác bạc/xám, giữ highlight tự nhiên.
+        gCfg.exposure = 0.99f; gCfg.contrast = 1.055f;
+        gCfg.saturation = 1.075f; gCfg.vibrance = 0.18f;
+        gCfg.temperature = 0.01f; gCfg.tealOrange = 0.0f;
+        gCfg.agx = 0.28f; gCfg.localTone = 0.12f;
+        gCfg.filmic = 0.08f; gCfg.levels = 0.18f;
+        gCfg.skyColorSat = 0.12f; gCfg.leafSat = 0.14f; gCfg.redSat = 0.06f;
+        gCfg.ao = 0.34f; gCfg.gi = 0.10f; gCfg.contact = 0.35f;
+        gCfg.envRefl = 0.38f; gCfg.skyAmb = 0.32f;
         return;
     }
     if (n == 30) { // DLSS 5 Real (PC): preset photoreal screen-space nâng cao
@@ -2383,10 +2404,11 @@ static void applyPreset(int n) {
     else if (n == 5) { gCfg.sharpen = 0.5f; gCfg.cas = 0.6f; gCfg.hdr = 0.4f; gCfg.halation = 0.25f; gCfg.skyBoost = 0.5f; gCfg.sunGlow = 0.5f; gCfg.agx = 0.25f; gCfg.ao = 0.55f; gCfg.bloom = 0.09f; }
     else if (n == 6) { // Photoreal iOS: ưu tiên màu và ánh sáng tự nhiên, tránh hiệu ứng phô
         gCfg.sharpen = 0.72f; gCfg.cas = 0.52f; gCfg.clarity = 0.12f; gCfg.fxaa = 0.22f;
-        gCfg.exposure = 1.00f; gCfg.adapt = 0.22f; gCfg.contrast = 1.02f; gCfg.gammaC = 1.0f;
-        gCfg.shadows = 0.05f; gCfg.highlights = -0.22f; gCfg.hdr = 0.16f; gCfg.agx = 0.38f;
-        gCfg.filmic = 0.16f; gCfg.saturation = 1.00f; gCfg.vibrance = 0.07f; gCfg.temperature = 0.025f;
-        gCfg.tealOrange = 0.015f; gCfg.levels = 0.30f; gCfg.ao = 0.34f; gCfg.aoRadius = 0.72f; gCfg.gi = 0.08f;
+        gCfg.exposure = 1.00f; gCfg.adapt = 0.22f; gCfg.contrast = 1.045f; gCfg.gammaC = 1.0f;
+        gCfg.shadows = 0.04f; gCfg.highlights = -0.20f; gCfg.hdr = 0.12f; gCfg.agx = 0.28f;
+        gCfg.filmic = 0.08f; gCfg.saturation = 1.045f; gCfg.vibrance = 0.14f; gCfg.temperature = 0.01f;
+        gCfg.tealOrange = 0.0f; gCfg.levels = 0.18f; gCfg.skyColorSat = 0.10f; gCfg.leafSat = 0.12f; gCfg.redSat = 0.05f;
+        gCfg.ao = 0.34f; gCfg.aoRadius = 0.72f; gCfg.gi = 0.08f;
         gCfg.bloom = 0.042f; gCfg.rays = 0.24f; gCfg.flare = 0.025f; gCfg.streak = 0.0f;
         gCfg.sunGlow = 0.16f; gCfg.halation = 0.025f; gCfg.skyBoost = 0.18f;
         gCfg.bleach = 0.0f; gCfg.technicolor = 0.0f; gCfg.vignette = 0.045f; gCfg.grain = 0.0f;
@@ -3260,7 +3282,7 @@ static void install(void) {
     gDefault = gCfg;
     if (iniDate()) reloadConfig();
     else if ([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]) applyText([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]);
-    else applyPreset(33);   // chưa có enb.ini thì vào sẵn DLSS 5 Ultra Sharp
+    else applyPreset(33);   // chưa có enb.ini thì vào sẵn DLSS 5 Natural Detail
     id<MTLCommandBuffer> cb = [[gDev newCommandQueue] commandBuffer];
     Class k = object_getClass(cb);
     swizzle(k, @selector(renderCommandEncoderWithDescriptor:), (IMP)h_rce, (IMP *)&o_rce);
@@ -3910,7 +3932,7 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
-        {"DLSS 5 Ultra Sharp", 33, 0x76b900, 0x312e81},
+        {"DLSS 5 Natural Detail", 33, 0x76b900, 0x312e81},
         {"DLSS 5 Real (PC)", 30, 0x7c3aed, 0x0f766e},
         {"Ultra Sharp 4K", 29, 0x0ea5e9, 0x312e81},
         {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e},
@@ -4198,8 +4220,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     self.studioActive = YES;
     ENBParams before = gCfg;
     gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
-    gCfg.dlssGeoSharp = 1.15f; gCfg.dlssSubTex = 1.10f;
-    gCfg.fxaa = 0.0f; gCfg.dlssSuperRes = 1.0f; gCfg.cas = 1.25f; gCfg.sharpen = 1.55f;
+    gCfg.dlssGeoSharp = 0.0f; gCfg.dlssSubTex = 0.0f;
+    gCfg.fxaa = 0.10f; gCfg.dlssSuperRes = 0.28f; gCfg.cas = 0.28f; gCfg.sharpen = 0.88f;
     gCfg.carFocus = 0.0f; gCfg.dof = 0.0f; gCfg.autofocus = 0.0f;
     gCfg.bokehLight = 0.0f; gCfg.bokehHex = 0.0f; gCfg.letterbox = 0.0f;
     gCfg.split = 0.0f;
