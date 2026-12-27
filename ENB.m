@@ -1354,35 +1354,77 @@ float hudCalm(float2 uv) { return 0.0f; }
                         float pxM = max(-P0.z, 0.5f) * car.cam.x * 2.0f * px.y;
                         float amount = saturate(p.dropAmount);
                         float size = 0.60f;
+                        float farK = clamp(pxM / 0.0045f, 1.0f, 1.5f);   // camera ở xa: nới hạt để còn nhìn thấy
                         float wind = saturate(car.box[ci].bmax.w);
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         float side = 1.0f - smoothstep(0.45f, 0.85f, nC.z);
                         float2 sideUV = nC.x >= nC.y ? q3.yz : q3.xz;
                         float2 face = (nC.z >= nC.x && nC.z >= nC.y) ? q3.xy : sideUV;
-                        float bead = 0.0f, rad = 0.0f;
+                        float bead = 0.0f, rad = 0.0f, tw = 0.5f;   // tw: giọt này bắt sáng mạnh hay yếu
                         float2 nd = float2(0.0f);
                         float roofWind = 1.0f - 0.65f * wind * (1.0f - side);
 
-                        // 3 tầng hạt đọng tụ đám. Vị trí chỉ phụ thuộc tọa độ xe, không theo thời gian.
+                        // 3 tầng hạt nước "sống": mặt đứng thì bò xuống từ từ (kiểu dính rồi trượt),
+                        // capo/kính lái bò thật chậm về mũi xe, cốp/kính hậu bò về đuôi (xuôi dốc),
+                        // nóc xe nằm phẳng nên chỉ đọng, khô dần rồi có giọt mới rơi xuống chỗ khác.
+                        bool vertFace = side > 0.45f && !(nC.z >= nC.x && nC.z >= nC.y);
+                        bool topFace = nC.z >= nC.x && nC.z >= nC.y;
+                        // vị trí dọc thân xe: -1 đuôi, 0 giữa, +1 mũi
+                        float along = (q3.y - 0.5f * (car.box[ci].bmin.y + car.box[ci].bmax.y)) /
+                                      max(0.5f * (car.box[ci].bmax.y - car.box[ci].bmin.y), 0.5f);
+                        float slope = along > 0.15f ? 1.0f : (along < -0.45f ? -1.0f : 0.0f);   // +1 xuôi về mũi, -1 về đuôi
                         for (int layer = 0; layer < 3; ++layer) {
                             float scale = layer == 0 ? 16.0f : (layer == 1 ? 32.0f : 62.0f);
                             float2 cell = face * scale + float(layer) * 17.3f;
-                            float2 key = floor(cell) + float2(float(ci) * 7.0f, float(layer) * 31.0f);
-                            float clump = vnoise(face * (layer == 0 ? 4.5f : (layer == 1 ? 8.0f : 14.0f)) + float(layer) * 9.0f);
-                            float density = (layer == 0 ? 0.74f : (layer == 1 ? 0.70f : 0.64f)) * amount *
+                            bool moving = false;
+                            if (vertFace && layer < 2) {        // tầng hạt li ti vẫn bám yên trên sơn
+                                float cs = hash21(float2(floor(cell.x) + float(ci) * 13.0f, float(layer) * 7.7f + 2.9f));
+                                if (cs > 0.20f) {
+                                    float spd = (layer == 0 ? 0.012f + 0.055f * cs * cs : 0.005f + 0.020f * cs * cs);   // mét/giây
+                                    float s = car.rain.y * p.dropSpeed * spd + cs * 3.0f;
+                                    s += 0.012f * sin(s * 40.0f + cs * 20.0f);      // khựng rồi trượt, không bao giờ đi ngược
+                                    cell.y += s * scale;                            // cộng vào tọa độ => hạt đi XUỐNG
+                                    moving = true;
+                                }
+                            }
+                            if (topFace && slope != 0.0f && layer < 2) {     // mặt nghiêng nhẹ: chảy chậm hơn cửa nhiều
+                                float cs = hash21(float2(floor(cell.x) + float(ci) * 13.0f, float(layer) * 7.7f + 41.3f));
+                                if (cs > 0.30f) {
+                                    float spd = (layer == 0 ? 0.004f + 0.014f * cs * cs : 0.002f + 0.006f * cs * cs);
+                                    float s = car.rain.y * p.dropSpeed * spd + cs * 3.0f;
+                                    s += 0.006f * sin(s * 80.0f + cs * 20.0f);
+                                    cell.y -= slope * s * scale;
+                                    moving = true;
+                                }
+                            }
+                            float2 id = floor(cell);
+                            id.y = fmod(id.y, 512.0f);
+                            float2 key = id + float2(float(ci) * 7.0f, float(layer) * 31.0f);
+                            float fade = 1.0f, shrink = 1.0f;
+                            if (!moving) {                       // vòng đời: rơi xuống - đọng - khô dần
+                                float lh = hash21(key + 91.3f);
+                                float age = car.rain.y * (0.06f + 0.09f * lh) * (layer == 2 ? 1.6f : 1.0f) + lh * 7.0f;
+                                float ph = fract(age);
+                                key += float2(13.1f, 7.9f) * fmod(floor(age), 64.0f);
+                                fade = smoothstep(0.0f, 0.03f, ph) * (1.0f - smoothstep(0.72f, 1.0f, ph));
+                                shrink = 1.0f - 0.35f * smoothstep(0.55f, 1.0f, ph);
+                            }
+                            float2 centre = moving ? (floor(cell) + 0.5f) / scale : face;
+                            float clump = vnoise(centre * (layer == 0 ? 4.5f : (layer == 1 ? 8.0f : 14.0f)) + float(layer) * 9.0f);
+                            float density = (layer == 0 ? 0.42f : (layer == 1 ? 0.80f : 0.88f)) * amount *
                                             (0.25f + 1.60f * clump) * mix(1.0f, roofWind, layer == 0 ? 1.0f : 0.55f);
                             if (hash21(key + float2(19.7f, 8.1f)) > density) continue;
-                            float rm = size * (layer == 0 ? 0.042f : (layer == 1 ? 0.024f : 0.012f));
-                            rm *= mix(0.45f, 1.10f, hash21(key + 57.2f));
-                            float r = min(rm * scale, 0.33f);
+                            float rm = size * (layer == 0 ? 0.033f : (layer == 1 ? 0.020f : 0.012f));
+                            rm *= mix(0.45f, 1.10f, hash21(key + 57.2f)) * farK;
+                            float r = min(rm * scale, moving ? 0.28f : 0.33f) * shrink;
                             float2 d = fract(cell) - (0.34f + 0.32f * float2(hash21(key + 7.1f), hash21(key + 31.7f)));
-                            if (side > 0.5f) d.y *= d.y > 0.0f ? 0.84f : 1.10f;
+                            if (side > 0.5f) d.y *= d.y > 0.0f ? (moving ? 0.70f : 0.84f) : 1.10f;   // giọt đang chảy kéo đuôi
                             float wob = 1.0f + 0.10f * sin(atan2(d.y, d.x + 1e-5f) * 3.0f + 40.0f * hash21(key + 3.3f));
                             float dn = length(d) / r * wob;
                             float aa = clamp(pxM * scale / r * 0.8f, 0.04f, 0.6f);
                             float visibility = 1.0f - smoothstep(2.4f, 4.5f, pxM * scale / max(r, 1e-5f));
-                            float m = (1.0f - smoothstep(1.0f - aa, 1.0f + aa, dn)) * visibility;
-                            if (m > bead) { bead = m; nd = d / r; rad = r / scale; }
+                            float m = (1.0f - smoothstep(1.0f - aa, 1.0f + aa, dn)) * visibility * fade;
+                            if (m > bead) { bead = m; nd = d / r; rad = r / scale; tw = hash21(key + 44.4f); }
                         }
 
                         // Dòng chảy CHỈ ở mặt đứng/nghiêng dốc: nắp capo và nóc xe không bao giờ có vệt.
@@ -1408,7 +1450,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 float aa = clamp(pxM / rh * 0.8f, 0.04f, 0.6f);
                                 float visibility = 1.0f - smoothstep(2.4f, 4.5f, pxM / rh);
                                 float m = (1.0f - smoothstep(1.0f - aa, 1.0f + aa, dn)) * sideFade * visibility;
-                                if (m > bead) { bead = m; nd = d; rad = rh; }
+                                if (m > bead) { bead = m; nd = d; rad = rh; tw = ch; }
                                 if (dz > 0.0f) {
                                     float wT = rh * (0.35f + 0.85f * smoothstep(0.0f, 0.36f, dz));
                                     float a = fabs(across) / wT;
@@ -1449,15 +1491,26 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 // Lòng giọt: 95% khúc xạ lật ngược, không phủ trắng/xám.
                                 float3 lens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * 2.3f * px, level(0.0f)).rgb;
                                 float3 drop = mix(c, lens, 0.95f);
-                                float glint1 = 1.0f - smoothstep(0.05f, 0.20f, length(nd - float2(-0.28f, 0.44f)));
+                                float spread = min(0.55f * pxM / max(rad, 1e-5f), 0.22f);   // đốm sáng không nhỏ hơn 1 pixel
+                                float glint1 = 1.0f - smoothstep(0.04f, mix(0.20f, 0.14f, nk) + spread, length(nd - float2(-0.28f, 0.44f)));
                                 float glint2 = 1.0f - smoothstep(0.04f, 0.18f, length(nd - float2(0.22f, -0.48f)));
                                 float rimL = smoothstep(0.70f, 0.94f, dn) * (1.0f - smoothstep(0.94f, 1.0f, dn));
                                 float shadow = (1.0f - smoothstep(0.84f, 1.0f, dn)) * smoothstep(0.08f, 0.82f, -nd.y);
                                 drop *= 1.0f - shadow * mix(0.50f, 0.14f, nk);
-                                drop += (skySpec * 0.72f + 0.16f) * glint1 * dayMask
+                                // ban ngày: viền trên sẫm + lưỡi liềm sáng phía dưới để giọt nổi khối trên sơn một màu
+                                float edgeUp = smoothstep(0.45f, 0.92f, dn) * smoothstep(-0.25f, 0.70f, nd.y);
+                                float moon = smoothstep(0.35f, 0.62f, dn) * (1.0f - smoothstep(0.72f, 0.95f, dn)) *
+                                             smoothstep(0.15f, 0.85f, -nd.y);
+                                drop *= 1.0f - edgeUp * 0.42f * dayMask;
+                                drop += (c * 0.35f + skySpec * 0.30f + 0.07f) * (moon * dayMask);
+                                // mỗi giọt sáng một kiểu: đa số chỉ lờ mờ, vài giọt lóe mạnh (tránh đều tăm tắp như nhựa)
+                                float spark = smoothstep(0.30f, 1.0f, tw);
+                                spark *= spark;
+                                drop += (skySpec * 0.72f + 0.16f) * (glint1 * (0.45f + 0.90f * spark) * dayMask)
                                       + (skySpec * 0.35f + 0.06f) * glint2 * dayMask
                                       + (skySpec * 0.28f + 0.04f) * rimL * dayMask;
-                                drop += lampColor * (glint1 * 0.55f + glint2 * 0.28f + rimL * 0.26f) * nightLamp;
+                                drop += float3(0.34f, 0.37f, 0.43f) * ((glint1 * (0.22f + 0.78f * spark) + 0.15f * glint2 + 0.06f * rimL) * nk);   // chấm sáng ánh trời đêm
+                                drop += lampColor * (glint1 * 2.2f * spark + glint2 * 0.15f + rimL * 0.06f) * nightLamp;
                                 c = mix(c, drop, bead * wetBody);
                             }
                         }
