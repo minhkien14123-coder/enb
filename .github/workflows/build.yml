@@ -13,16 +13,14 @@ jobs:
       - name: Setup iOS Toolchain & SDK
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm curl xz-utils
-          curl -fSL https://github.com -o sdk.tar.xz
-          mkdir -p /tmp/sdk
-          tar -xf sdk.tar.xz -C /tmp/sdk --strip-components=1
+          sudo apt-get install -y -qq clang lld llvm git
+          git clone --depth=1 https://github.com /tmp/sdks
 
       - name: Compile Dylibs
         run: |
           mkdir -p out
           clang -target arm64-apple-ios14.0 \
-            -isysroot /tmp/sdk \
+            -isysroot /tmp/sdks/iPhoneOS16.5.sdk \
             -dynamiclib -fobjc-arc -O2 \
             -fuse-ld=lld \
             -Wl,-install_name,@rpath/ENB.dylib \
