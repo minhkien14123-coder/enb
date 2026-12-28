@@ -347,15 +347,20 @@ float hudCalm(float2 uv) { return 0.0f; }
             float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
             c = mix(float3(luma(c)), c, 1.04f + 0.14f * (1.0f - sat));
         }
-        else if (id == 15) {   // Chân thực đậm Max: khử sương, tương phản sâu, giữ highlight
-            c = saturate((c - 0.025f) / 0.965f);
-            c = mix(c, c * c * (3.0f - 2.0f * c), 0.30f);
-            float3 over = max(c - 0.66f, float3(0.0f));
-            c -= over * over * 0.55f;
+        else if (id == 15) {   // Chân thực đậm Max v2: tương phản nhẹ, màu trung tính, giữ chi tiết
+            // Không ép đen và không nén vùng sáng quá mạnh; giữ màu gốc của thời tiết.
+            float3 centered = c - float3(0.18f);
+            c = float3(0.18f) + centered * 1.045f;
+            // S-curve rất nhẹ quanh trung tính, tránh vùng tối bị bệt.
+            float3 soft = c * c * (3.0f - 2.0f * c);
+            c = mix(c, soft, 0.08f);
+            // Hạ nhẹ độ gắt ở highlight nhưng không làm bầu trời xám/trắng bệt.
+            float3 over = max(c - 0.82f, float3(0.0f));
+            c -= over * over * 0.22f;
             float mx = max(c.r, max(c.g, c.b));
             float mn = min(c.r, min(c.g, c.b));
             float sat = (mx - mn) / max(mx, 1e-3f);
-            float vib = 0.18f * (1.0f - smoothstep(0.35f, 0.80f, sat));
+            float vib = 0.035f * (1.0f - smoothstep(0.35f, 0.80f, sat));
             c = mix(float3(luma(c)), c, 1.0f + vib);
         }
         return saturate(c);
@@ -1789,7 +1794,6 @@ float hudCalm(float2 uv) { return 0.0f; }
         }
         // chỉnh riêng màu trời / cây / đỏ
         if (p.skyColorSat != 0.0f || p.leafSat != 0.0f || p.redSat != 0.0f) {
-            float y = luma(c);
             float blueW  = saturate((c.b - max(c.r, c.g * 0.85f)) * 5.0f);
             float greenW = saturate((c.g - max(c.r * 0.92f, c.b)) * 7.0f);
             float redW   = saturate((c.r - max(c.g, c.b) * 1.25f) * 5.0f);
@@ -2510,15 +2514,23 @@ static void applyPreset(int n) {
         gCfg.temperature = 0.0f; gCfg.tealOrange = 0.0f;
         return;
     }
-    if (n == 43) {   // Chân thực đậm Max Graphics: nền DLSS 5 Real + độ phân giải gốc
+    if (n == 43) {   // Chân thực đậm Max v2: độ phân giải gốc, màu tự nhiên và chi tiết vừa phải
         applyPreset(30);
         gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
-        gCfg.lookId = 15.0f; gCfg.lookAmt = 1.0f;
-        gCfg.smaaEdge = 0.85f; gCfg.depthSharp = 0.80f; gCfg.sharpenPlus = 0.70f;
-        gCfg.ao = 0.62f; gCfg.gi = 0.25f; gCfg.contact = 0.70f;
-        gCfg.envRefl = 0.58f; gCfg.gloss = 0.32f; gCfg.wetRoad = 0.35f;
-        gCfg.skyBoost = 0.48f; gCfg.cloudContrast = 0.50f; gCfg.foliageSSS = 0.85f;
-        gCfg.exposure = 0.98f; gCfg.highlights = -0.24f; gCfg.bloom = 0.055f; gCfg.vignette = 0.14f;
+        gCfg.lookId = 15.0f; gCfg.lookAmt = 0.72f;
+        // Giảm xử lý nét quá tay để tránh viền gắt và bề mặt sạn.
+        gCfg.smaaEdge = 0.72f; gCfg.depthSharp = 0.48f; gCfg.sharpenPlus = 0.34f;
+        gCfg.sharpen = 1.02f; gCfg.cas = 0.82f; gCfg.dlssTemporalSharp = 0.62f; gCfg.dlssDirSharp = 0.58f;
+        // Màu trung tính: không đẩy xanh lá, xanh trời hoặc saturation quá mức.
+        gCfg.agx = 0.36f; gCfg.filmic = 0.08f; gCfg.localTone = 0.26f;
+        gCfg.contrast = 1.045f; gCfg.saturation = 1.025f; gCfg.vibrance = 0.10f;
+        gCfg.temperature = 0.0f; gCfg.tealOrange = 0.0f;
+        gCfg.skyColorSat = 0.10f; gCfg.leafSat = 0.10f; gCfg.redSat = 0.06f;
+        gCfg.ao = 0.48f; gCfg.gi = 0.22f; gCfg.contact = 0.58f;
+        gCfg.envRefl = 0.48f; gCfg.gloss = 0.25f; gCfg.wetRoad = 0.28f;
+        gCfg.skyBoost = 0.24f; gCfg.cloudContrast = 0.28f; gCfg.foliageSSS = 0.68f;
+        gCfg.exposure = 1.0f; gCfg.highlights = -0.16f; gCfg.shadows = 0.025f;
+        gCfg.bloom = 0.04f; gCfg.vignette = 0.05f;
         return;
     }
     if (n == 42) {   // tối đa: nền NVE, bật thêm các lớp ánh sáng
