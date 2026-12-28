@@ -347,21 +347,17 @@ float hudCalm(float2 uv) { return 0.0f; }
             float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
             c = mix(float3(luma(c)), c, 1.04f + 0.14f * (1.0f - sat));
         }
-        else if (id == 15) {   // Chân thực đậm Max v2: tương phản nhẹ, màu trung tính, giữ chi tiết
-            // Không ép đen và không nén vùng sáng quá mạnh; giữ màu gốc của thời tiết.
-            float3 centered = c - float3(0.18f);
-            c = float3(0.18f) + centered * 1.045f;
-            // S-curve rất nhẹ quanh trung tính, tránh vùng tối bị bệt.
-            float3 soft = c * c * (3.0f - 2.0f * c);
-            c = mix(c, soft, 0.08f);
-            // Hạ nhẹ độ gắt ở highlight nhưng không làm bầu trời xám/trắng bệt.
-            float3 over = max(c - 0.82f, float3(0.0f));
-            c -= over * over * 0.22f;
+        else if (id == 15) {   // Chân thực đậm chuẩn: đen chắc, màu sơn sâu, giữ nguyên sắc độ thật
+            c = pow(max(c, float3(0.0f)), float3(1.12f));
+            c = mix(c, c * c * (3.0f - 2.0f * c), 0.18f);
+            float3 over = max(c - 0.72f, float3(0.0f));
+            c -= over * over * 0.45f;
+            float l2 = luma(c);
+            float leaf = saturate((c.g - max(c.r, c.b)) * 5.0f);
+            c = mix(c, c * float3(1.03f, 0.92f, 0.92f), leaf);
             float mx = max(c.r, max(c.g, c.b));
-            float mn = min(c.r, min(c.g, c.b));
-            float sat = (mx - mn) / max(mx, 1e-3f);
-            float vib = 0.035f * (1.0f - smoothstep(0.35f, 0.80f, sat));
-            c = mix(float3(luma(c)), c, 1.0f + vib);
+            float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
+            c = mix(float3(l2), c, 1.08f + 0.16f * (1.0f - sat));
         }
         return saturate(c);
     }
@@ -1794,6 +1790,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         }
         // chỉnh riêng màu trời / cây / đỏ
         if (p.skyColorSat != 0.0f || p.leafSat != 0.0f || p.redSat != 0.0f) {
+            float y = luma(c);
             float blueW  = saturate((c.b - max(c.r, c.g * 0.85f)) * 5.0f);
             float greenW = saturate((c.g - max(c.r * 0.92f, c.b)) * 7.0f);
             float redW   = saturate((c.r - max(c.g, c.b) * 1.25f) * 5.0f);
