@@ -93,6 +93,7 @@ typedef struct {
     float flirMode;
     float rsCurves, rsLift, rsGain, rsDpx, rsSepia, rsMono, rsPoster, rsCrt;
     float dlssGeoSharp, dlssSubTex;
+    float depthSharp, sharpenPlus, smaaEdge;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -115,6 +116,7 @@ static ENBParams gCfg = {
     .skyExposure = 1.0f, .groundContrast = 1.0f,
     .carHeadlightPool = 0.0f, .ssrtgi = 0.0f, .nightStars = 0.0f, .aurora = 0.0f, .rainbow = 0.0f, .carFocus = 0.0f, .dashGlow = 0.0f, .impactFx = 0.0f, .waterDepthTint = 0.0f, .cloudContrast = 0.0f, .sodiumFix = 0.0f, .underLift = 0.00f,
     .lumaDetail = 0.0f, .edgeCrisp = 0.0f, .antiRing = 0.0f, .texClarity = 0.0f, .charDetail = 0.65f,
+    .depthSharp = 0.0f, .sharpenPlus = 0.0f, .smaaEdge = 0.0f,
     .nearZ = 0.1f, .farZ = 1000.0f, .autoExp = 1, .nightContrast = 1, .nightSat = 1, .intExposure = 1, .intAO = 1, .horizonHeight = 0.2f, .lookAmt = 1,
 };
 static float gFov = 55.0f;
@@ -140,6 +142,7 @@ static NSString *shaderSource(void) {
         float flirMode;
         float rsCurves; float rsLift; float rsGain; float rsDpx; float rsSepia; float rsMono; float rsPoster; float rsCrt;
         float dlssGeoSharp; float dlssSubTex;
+        float depthSharp; float sharpenPlus; float smaaEdge;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -592,7 +595,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         // mapFade dùng cùng hệ tọa độ HUD đã hiệu chỉnh cho mọi tỉ lệ màn hình.
         float calm = hudCalm(float2(uv.x * aspect * (1290.0f / 2796.0f), uv.y));   // nét đều cả màn hình: không tạo khung
         float3 nw = m0, ne = m0, sw = m0, se = m0;   // 4 góc chéo, đọc một lần cho cả 3 lớp DLSS
-        bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || ((p.dlssTemporal * (1.0f - calm)) > 0.001f && p.historyOK != 0u);
+        bool needDiag = p.dlssEdge > 0.001f || p.dlssSuperRes > 0.001f || p.smaaEdge > 0.001f || p.sharpenPlus > 0.001f || ((p.dlssTemporal * (1.0f - calm)) > 0.001f && p.historyOK != 0u);
         if (needDiag) {
             nw = src.sample(smp, uv + float2(-px.x, -px.y), level(0.0f)).rgb;
             ne = src.sample(smp, uv + float2( px.x, -px.y), level(0.0f)).rgb;
@@ -641,6 +644,30 @@ float hudCalm(float2 uv) { return 0.0f; }
             float3 delta = (along - m0) * (0.6f * edgeW);
             c += delta;
             m0 += delta;
+            lm0 = luma(m0);
+        }
+        // SMAA-style directional edge smoothing: làm mượt dọc tiếp tuyến cạnh,
+        // chỉ tác động pixel biên; giữ nguyên vùng bề mặt phẳng và bảo vệ HUD.
+        if ((p.smaaEdge * (1.0f - calm)) > 0.001f) {
+            float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se);
+            float gH  = abs(l2 - l3);
+            float gV  = abs(l0 - l1);
+            float gD1 = abs(lnw - lse);
+            float gD2 = abs(lne - lsw);
+            float gMax = max(max(gH, gV), max(gD1, gD2));
+            float gMin = min(min(gH, gV), min(gD1, gD2));
+            float edgeGate = smoothstep(0.018f, 0.085f, gMax)
+                           * (1.0f - smoothstep(0.12f, 0.30f, gMax))
+                           * smoothstep(0.010f, 0.045f, gMax - gMin);
+            float3 tangent = (t2 + t3) * 0.5f;
+            float bestGrad = gH;
+            if (gV < bestGrad) { bestGrad = gV; tangent = (t0 + t1) * 0.5f; }
+            if (gD1 < bestGrad) { bestGrad = gD1; tangent = (nw + se) * 0.5f; }
+            if (gD2 < bestGrad) { bestGrad = gD2; tangent = (ne + sw) * 0.5f; }
+            float smaaW = p.smaaEdge * (1.0f - calm) * edgeGate;
+            float3 smoothed = mix(m0, tangent, 0.22f);
+            c = mix(c, smoothed, saturate(smaaW));
+            m0 = mix(m0, smoothed, saturate(smaaW));
             lm0 = luma(m0);
         }
         // khử dải màu ở vùng phẳng (bầu trời, sương)
@@ -816,6 +843,21 @@ float hudCalm(float2 uv) { return 0.0f; }
             float local = lm0 - (l0 + l1 + l2 + l3) * 0.25f;
             c += float3(clamp(local, -0.04f, 0.04f) * boundary * p.edgeCrisp * sharpKeep * (1.0f - speck) * 0.45f);
         }
+        // Depth Sharp: tăng vi tiết theo khoảng cách thực; giảm dần trước hậu cảnh xa.
+        // Chỉ xử lý depth hợp lệ, loại trừ bầu trời, hạt đơn lẻ và vùng HUD.
+        if (p.depthSharp > 0.001f && depthOK && !sky0 && (1.0f - calm) > 0.001f) {
+            float distM = linDepth(z0, p);
+            float depthMask = 1.0f - smoothstep(35.0f, 75.0f, distM);
+            float avgCross = 0.25f * (l0 + l1 + l2 + l3);
+            float detailDepth = lm0 - avgCross;
+            float detailGate = smoothstep(0.0025f, 0.014f, abs(detailDepth))
+                             * (1.0f - smoothstep(0.075f, 0.18f, abs(detailDepth)));
+            float depthAmount = p.depthSharp * depthMask * (1.0f - speck)
+                              * (1.0f - calm) * detailGate;
+            float depthDelta = clamp(detailDepth * depthAmount * 0.62f, -0.035f, 0.035f);
+            c += float3(depthDelta);
+        }
+
         // DLSS 5 Geo Sharp: depth discontinuity + local contrast voor panelen, architectuur en wegmarkeringen.
         // Alleen dichtbij/middenafstand; sky0 en de huidmasker worden expliciet uitgesloten.
         if (p.dlssGeoSharp > 0.001f && depthOK && !sky0 && sharpSkin < 0.98f) {
@@ -878,6 +920,17 @@ float hudCalm(float2 uv) { return 0.0f; }
             float microTex = 0.62f*h15*g15 + 0.38f*h35*g35;
             float speckBlock = 1.0f-smoothstep(0.015f,0.07f,alone);
             c += float3(clamp(microTex * p.dlssSubTex * sharpKeep * speckBlock * 0.72f, -0.042f, 0.042f));
+        }
+        // Sharpen+ 8 hướng: 4 điểm chữ thập trọng số 2 và 4 góc trọng số 1.
+        // Loại trừ bầu trời, da, HUD và nhiễu đơn lẻ; chỉ cộng chi tiết luminance.
+        if (p.sharpenPlus > 0.001f && !sky0 && sharpKeep > 0.001f) {
+            float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se);
+            float avg8 = (2.0f * (l0 + l1 + l2 + l3) + lnw + lne + lsw + lse) / 12.0f;
+            float highFreq = lm0 - avg8;
+            float hfGate = smoothstep(0.0025f, 0.016f, abs(highFreq))
+                         * (1.0f - smoothstep(0.075f, 0.19f, abs(highFreq)));
+            float amount8 = p.sharpenPlus * sharpKeep * (1.0f - speck) * hfGate;
+            c += float3(clamp(highFreq * amount8 * 0.72f, -0.045f, 0.045f));
         }
         // Clamp luma after all existing sharpening and the new detail passes.
         if (p.antiRing > 0.001f) {
@@ -2414,6 +2467,7 @@ static void applyPreset(int n) {
         gCfg.dlssTemporal = 0.75f; gCfg.dlssOpticalFlow = 0.85f;
         gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.dlssGI = 0.52f;
         gCfg.charDetail = 0.95f; gCfg.lumaDetail = 0.75f; gCfg.edgeCrisp = 0.50f;
+        gCfg.smaaEdge = 0.85f; gCfg.depthSharp = 0.80f; gCfg.sharpenPlus = 0.70f;
         gCfg.antiRing = 0.92f; gCfg.texClarity = 0.45f; gCfg.cas = 1.15f;
         gCfg.sharpen = 1.40f; gCfg.agx = 0.55f; gCfg.ao = 0.65f;
         gCfg.contact = 0.75f; gCfg.fxaa = 0.05f;
@@ -2424,6 +2478,7 @@ static void applyPreset(int n) {
         gCfg.dlssSuperRes = 1.0f; gCfg.dlssEdge = 0.90f; gCfg.cas = 1.15f;
         gCfg.sharpen = 1.45f; gCfg.fxaa = 0.05f; gCfg.grain = 0.0f;
         gCfg.lumaDetail = 0.65f; gCfg.edgeCrisp = 0.40f;
+        gCfg.smaaEdge = 0.85f; gCfg.depthSharp = 0.80f; gCfg.sharpenPlus = 0.70f;
         gCfg.antiRing = 0.90f; gCfg.texClarity = 0.35f; gCfg.charDetail = 0.85f;
         return;
     }
@@ -2432,6 +2487,7 @@ static void applyPreset(int n) {
         // hệ thống DLSS 5
         gCfg.dlssTemporal = 0.68f; gCfg.dlssOpticalFlow = 0.75f; gCfg.dlssFirefly = 0.88f; gCfg.dlssEdge = 0.85f; gCfg.dlssSuperRes = 0.95f;
         gCfg.charDetail = 0.65f; gCfg.dlssMaterial = 0.85f; gCfg.dlssMicroShadow = 0.85f; gCfg.dlssSkin = 0.35f; gCfg.dlssGI = 0.82f;
+        gCfg.smaaEdge = 0.85f; gCfg.depthSharp = 0.80f; gCfg.sharpenPlus = 0.70f;
         // nét vi mô
         gCfg.sharpen = 1.35f; gCfg.cas = 0.68f; gCfg.foveatedSharp = 0.65f; gCfg.clarity = 0.22f; gCfg.detail = 0.55f; gCfg.fxaa = 0.22f; gCfg.deband = 0.40f;
         // màu và ánh sáng
@@ -2458,6 +2514,7 @@ static void applyPreset(int n) {
         applyPreset(30);
         gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
         gCfg.lookId = 15.0f; gCfg.lookAmt = 1.0f;
+        gCfg.smaaEdge = 0.85f; gCfg.depthSharp = 0.80f; gCfg.sharpenPlus = 0.70f;
         gCfg.ao = 0.62f; gCfg.gi = 0.25f; gCfg.contact = 0.70f;
         gCfg.envRefl = 0.58f; gCfg.gloss = 0.32f; gCfg.wetRoad = 0.35f;
         gCfg.skyBoost = 0.48f; gCfg.cloudContrast = 0.50f; gCfg.foliageSSS = 0.85f;
@@ -3508,6 +3565,9 @@ static const MenuItem kItems[] = {
     ITEM("nightbloom", "Đêm: bloom", nightBloom, 0, 1, 3), ITEM("red", "Đỏ", red, -1, 1, 1),
     ITEM("green", "Xanh lá", green, -1, 1, 1),            ITEM("blue", "Xanh dương", blue, -1, 1, 1),
     ITEM("cas", "Nét CAS", cas, 0, 2, 0),
+    ITEM("smaaedge", "SMAA khử răng cưa biên", smaaEdge, 0.0f, 1.0f, 0),
+    ITEM("depthsharp", "Nét theo chiều sâu (0-60m)", depthSharp, 0.0f, 1.5f, 0),
+    ITEM("sharpenplus", "Sharpen+ 8 hướng (vân đường)", sharpenPlus, 0.0f, 1.5f, 0),
     ITEM("hdr", "HDR", hdr, 0, 1, 2),
     ITEM("halation", "Quầng phim", halation, 0, 1, 3),
     ITEM("bleach", "Bleach bypass", bleach, 0, 1, 1),
@@ -3966,7 +4026,7 @@ static const uint32_t kHue[8][2] = {
         {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
         {4, "Hiệu năng", "renderscale perfmode"},
         {4, "Tầm nhiệt", "flirmode"},
-        {3, "Độ nét", "sharpen cas clarity detail foveatedsharp chardetail lumadetail edgecrisp antiring texclarity"},
+        {3, "Độ nét", "sharpen cas smaaedge depthsharp sharpenplus clarity detail foveatedsharp chardetail lumadetail edgecrisp antiring texclarity"},
         {3, "Làm mịn", "fxaa deband"},
         {4, "Ống kính", "dof dofstart autofocus bokehlight bokehhex swirlbokeh tilt lensdistort lensdirt vignette aberration grain letterbox"},
         {4, "Chuyển động và phong cách", "speedfx heat vhs toon lightning glow glowhue split"},
