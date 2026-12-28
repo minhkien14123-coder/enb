@@ -54,6 +54,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <stddef.h>
+#include <stdint.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
@@ -342,6 +343,17 @@ float hudCalm(float2 uv) { return 0.0f; }
             float mx = max(c.r, max(c.g, c.b));
             float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
             c = mix(float3(luma(c)), c, 1.04f + 0.14f * (1.0f - sat));
+        }
+        else if (id == 15) {   // Chân thực đậm Max: khử sương, tương phản sâu, giữ highlight
+            c = saturate((c - 0.025f) / 0.965f);
+            c = mix(c, c * c * (3.0f - 2.0f * c), 0.30f);
+            float3 over = max(c - 0.66f, float3(0.0f));
+            c -= over * over * 0.55f;
+            float mx = max(c.r, max(c.g, c.b));
+            float mn = min(c.r, min(c.g, c.b));
+            float sat = (mx - mn) / max(mx, 1e-3f);
+            float vib = 0.18f * (1.0f - smoothstep(0.35f, 0.80f, sat));
+            c = mix(float3(luma(c)), c, 1.0f + vib);
         }
         return saturate(c);
     }
@@ -2054,6 +2066,8 @@ static os_unfair_lock              gLock = OS_UNFAIR_LOCK_INIT;
 static BOOL                        gHooked, gEncoderHooked, gSawDraws;
 static char                        kDrawKey;
 static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1, gNight;
+static volatile float              gClockNight = 0.0f;
+static volatile BOOL               gClockOK = NO;
 
 static __thread __unsafe_unretained id tEnc;
 static __thread int      tSlot;
@@ -2132,6 +2146,27 @@ static void carScript(void) {
     for (;;) {
         CFTimeInterval now = CACurrentMediaTime();
         float dt = (float)(now - last); last = now; gShvAt = now;
+
+        // Đồng bộ LUT với đồng hồ GTA V qua ScriptHookV.
+        if (shvInit && shvPush && shvCall) {
+            uint64_t *hourOut = N0(0x25223CA6B4D20B7FULL);
+            uint64_t hourRaw = hourOut ? *hourOut : UINT64_MAX;
+            uint64_t *minOut  = N0(0x13D2B8ADD79640F2ULL);
+            if (hourRaw != UINT64_MAX && minOut) {
+                int hour = (int)(hourRaw & 0xFFu);
+                int min  = (int)(*minOut & 0xFFu);
+                if (hour >= 0 && hour < 24 && min >= 0 && min < 60) {
+                    float tHour = (float)hour + (float)min / 60.0f;
+                    float targetNight;
+                    if (tHour >= 19.5f || tHour < 5.0f) targetNight = 1.0f;
+                    else if (tHour >= 18.0f) targetNight = (tHour - 18.0f) / 1.5f;
+                    else if (tHour < 6.5f) targetNight = 1.0f - (tHour - 5.0f) / 1.5f;
+                    else targetNight = 0.0f;
+                    gClockNight = clampf(targetNight, 0.0f, 1.0f);
+                    gClockOK = YES;
+                }
+            }
+        }
         ENBCar out = {0};
         if (gCfg.carRain > 0 || gCfg.underglow > 0 || gCfg.wetRoad > 0 || gCfg.lightning > 0 || gCfg.speedFx > 0
             || gCfg.dryRoadRefl > 0 || gCfg.weatherTint > 0 || gCfg.dlssTemporal > 0
@@ -2419,6 +2454,16 @@ static void applyPreset(int n) {
         gCfg.temperature = 0.0f; gCfg.tealOrange = 0.0f;
         return;
     }
+    if (n == 43) {   // Chân thực đậm Max Graphics: nền DLSS 5 Real + độ phân giải gốc
+        applyPreset(30);
+        gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;
+        gCfg.lookId = 15.0f; gCfg.lookAmt = 1.0f;
+        gCfg.ao = 0.62f; gCfg.gi = 0.25f; gCfg.contact = 0.70f;
+        gCfg.envRefl = 0.58f; gCfg.gloss = 0.32f; gCfg.wetRoad = 0.35f;
+        gCfg.skyBoost = 0.48f; gCfg.cloudContrast = 0.50f; gCfg.foliageSSS = 0.85f;
+        gCfg.exposure = 0.98f; gCfg.highlights = -0.24f; gCfg.bloom = 0.055f; gCfg.vignette = 0.14f;
+        return;
+    }
     if (n == 42) {   // tối đa: nền NVE, bật thêm các lớp ánh sáng
         applyPreset(41); gCfg.contact = 0.6f; gCfg.rim = 0.35f; gCfg.skyAmb = 0.4f; gCfg.bokehLight = 0.5f; gCfg.autofocus = 0.25f;
         gCfg.localTone = 0.3f; gCfg.detail = 0.4f; gCfg.ao = 0.5f; gCfg.gi = 0.15f;
@@ -2535,7 +2580,7 @@ static void autoCarRain(void) {
     gCfg.dropSpeed = gDefault.dropSpeed; gCfg.carDebug = 0; gCfg.carAlways = 0; gCfg.carLag = 0;
 }
 static void keepLight(void) {
-    gCfg.perfMode = 1.0f; gCfg.renderScale = fminf(gCfg.renderScale, 0.60f);
+    // Không ép chế độ nhẹ máy; giữ nguyên perfMode/renderScale do preset hoặc file cấu hình đặt.
 }
 static void applyText(NSString *t) {
     gCfg = gDefault;
@@ -2625,7 +2670,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"skyboost"]) gCfg.skyBoost = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"sunglow"]) gCfg.sunGlow = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"agx"]) gCfg.agx = clampf(v, 0.0f, 1.0f);
-        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 14.0f);
+        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 15.0f);
         else if ([k isEqualToString:@"lookamt"]) gCfg.lookAmt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"orton"]) gCfg.orton = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"glow"]) gCfg.underglow = clampf(v, 0.0f, 1.5f);
@@ -3161,6 +3206,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.tanHalfFovY = tanf(gFov * (float)M_PI / 360.0f);
     p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
     p.night = gNight;
+    if (gClockOK) p.night = gClockNight;
     float inside = depth ? gInterior : 0;
     float outNight = gNight * (1 - inside);
     p.contrast *= 1 + (p.nightContrast - 1) * outNight;
@@ -3981,6 +4027,7 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"Chân thực đậm Max", 43, 0x0b1220, 0x2563eb},
         {"Đời thực đậm", 38, 0x14532d, 0x1c1917},
         {"Màu mới: Trong trẻo", 34, 0x38bdf8, 0x15803d}, {"Màu mới: Ấm áp", 35, 0xf59e0b, 0x9a3412},
         {"Màu mới: Chiếu rạp", 36, 0x0e7490, 0xb45309}, {"Màu mới: Đêm sâu", 37, 0x1e3a8a, 0x020617},
@@ -4084,8 +4131,12 @@ static const uint32_t kHue[8][2] = {
     last = gFrame; at = now;
     NSString *depth = !self.power.on ? @"TẮT" : !gWorking ? @"LỖI" : gHasDepth ? @"DEPTH" : @"NO DEPTH";
     NSString *time = gInterior > 0.5f ? @"TRONG NHÀ" : gNight > 0.5f ? @"ĐÊM" : @"NGÀY";
+    NSString *lutStatus = (gClockOK && gLutOK && gLutNightOK && gCfg.lutAmt > 0.001f)
+        ? @"LUT 24H"
+        : ((gClockOK && gClockNight >= 0.5f && gLutNightOK && gCfg.lutAmt > 0.001f) || (!gLutOK && gLutNightOK)
+            ? @"LUT ĐÊM" : @"LUT NGÀY");
     BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
-    self.info.text = [NSString stringWithFormat:@"%.0f FPS • %@ • %@%@", fps, depth, time, hot ? @" • NÓNG" : @""];
+    self.info.text = [NSString stringWithFormat:@"%.0f FPS • %@ • %@ • %@%@", fps, depth, time, lutStatus, hot ? @" • NÓNG" : @""];
 }
 
 - (NSString *)format:(int)i {
