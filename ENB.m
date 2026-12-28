@@ -474,7 +474,7 @@ float hudCalm(float2 uv) { return 0.0f; }
 
     // dữ liệu xe lấy từ ScriptHookV: 3 hàng đổi toạ độ camera -> toạ độ xe
     struct Box { float4 r0; float4 r1; float4 r2; float4 bmin; float4 bmax; };
-    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; float4 wx; float4 wy; Box box[16]; float4 ped[8]; };
+    struct Car { float4 cam; float4 info; float4 rain; float4 up; float4 motion; float4 wx; float4 wy; float4 sea; Box box[16]; float4 ped[8]; };
 
     // điểm W (toạ độ camera) có nằm trên thân xe không
     bool onCarBody(float3 W, constant Car &car) {
@@ -1339,6 +1339,8 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float3 ny = posCar(dep, uv - float2(0.0f, px.y * 4.0f), aspect, p, car) - W;
                 float flat1 = smoothstep(0.90f, 0.97f, dot(normalize(cross(nx, ny)), up));
                 if (flat1 > 0.0f && onCarBody(W, car)) flat1 = 0.0f;
+                // mặt biển (cao độ 0) không phải đường: sóng làm mặt nạ vũng đổi liên tục => nhấp nháy
+                if (car.sea.y > 0.5f) flat1 *= smoothstep(0.9f, 1.6f, abs(car.sea.x + dot(up, W)));
                 if (flat1 > 0.0f) {
                     float2 ground = float2(dot(car.wx.xyz, W) + car.wx.w, dot(car.wy.xyz, W) + car.wy.w);
                     float n = vnoise(ground * 0.23f) * 0.68f + vnoise(ground * 0.81f + float2(17.3f, 5.1f)) * 0.32f;
@@ -1417,6 +1419,11 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float h = dot(dp, pedUp);
                 if (h > -1.15f && h < 1.05f) keepCarRain *= smoothstep(0.40f, 0.55f, length(dp - pedUp * h));
             }
+            // đèn xe và quầng đèn: nước trên đó nhìn như vết bẩn trắng, để đèn nguyên bản
+            float mxL = max(c.r, max(c.g, c.b));
+            float satL = (mxL - min(c.r, min(c.g, c.b))) / max(mxL, 1e-3f);
+            float lampMask = smoothstep(0.62f, 0.85f, mxL) * smoothstep(0.55f, 0.80f, satL) + smoothstep(0.82f, 0.95f, luma(c));
+            keepCarRain *= 1.0f - saturate(lampMask);
             if (keepCarRain > 0.001f) {
                 float4 carP = float4(P0, 1.0f);
                 float rainFlow = saturate(car.rain.z);
@@ -1971,6 +1978,12 @@ float hudCalm(float2 uv) { return 0.0f; }
             if (uv.x < p.split) c = base.rgb;
             if (abs(uv.x - p.split) < px.x * 2.0f) c = float3(1.0f);
         }
+        // ô mini map: chỉ đổi màu theo từng điểm ảnh. Làm nét / tương phản cục bộ ở đây tạo viền trắng quanh bản đồ.
+        float2 mapAt = float2(uv.x * aspect, uv.y) * 1290.0f;
+        if (mapAt.x > 249.0f && mapAt.x < 577.0f && mapAt.y > 1057.0f) {
+            c = saturate(base.rgb * p.exposure);
+            if (p.lookId > 0.5f) c = mix(c, grade(saturate(c), int(p.lookId + 0.5f)), p.lookAmt);
+        }
         dst.write(float4(saturate(c), base.a), gid);
     }
 
@@ -2079,7 +2092,7 @@ static NSArray<NSString *> *enbImages(void) {
 // ---------- Cầu nối ScriptHookV: lấy xe + camera cho mưa bám xe ----------
 #define ENB_MAX_CARS 16
 typedef struct { float r0[4], r1[4], r2[4], bmin[4], bmax[4]; } ENBBox;
-typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4]; ENBBox box[ENB_MAX_CARS]; float ped[8][4];
+typedef struct { float cam[4], info[4], rain[4], up[4], motion[4], wx[4], wy[4], sea[4]; ENBBox box[ENB_MAX_CARS]; float ped[8][4];
     float fit[4];   // chỉ CPU dùng để tự căn: quãng xe đi 1 khung, độ bù đã dùng, camera cùng hướng xe, -
 } ENBCar;
 static volatile float gSync = 1.0f;   // độ bù (tính bằng khung), tự dò theo depth khi xe chạy
@@ -2247,6 +2260,7 @@ static void carScript(void) {
             out.cam[2] = asF(*N0(0xDFC8CBC606FDB0FCULL));
             // hướng "lên" của thế giới theo camera (cho đường ướt) và chuyển động camera (cho mờ chuyển động)
             out.up[0] = R[2]; out.up[1] = U[2]; out.up[2] = -F[2]; out.up[3] = wet;
+            out.sea[0] = cz; out.sea[1] = 1.0f;   // độ cao camera: để biết điểm ảnh nào là mặt biển
             static float lastYaw, lastPitch, lx, ly, lz;
             float dyaw = remainderf(yz - lastYaw, 2.0f * (float)M_PI), dpitch = px - lastPitch;
             float fwd = (cx - lx) * F[0] + (cy - ly) * F[1] + (cz - lz) * F[2];
@@ -3097,6 +3111,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         // các lớp nặng nhất: dò tia phản chiếu trên mọi điểm ảnh, đổ bóng, tia nắng, ghép khung trước
         p.ao = p.dryRoadRefl = p.envRefl = p.roadSparkle = p.rays = p.foliageSSS = p.localTone = 0;
         p.dlssGI = p.dlssMaterial = p.dlssTemporal = p.dlssSuperRes = p.dlssFirefly = p.deband = 0;
+        p.waterDepthTint = 0;   // đổi màu theo ngưỡng sáng: sóng biển làm nó bật/tắt liên tục
     }
     // ống kính cong dời điểm ảnh nên không ghép kiểu này được: chạy đủ độ phân giải
     float scale = (gDownPSO && gApplyPSO && p.lensDistort == 0.0f) ? clampf(p.renderScale, 0.5f, 1.0f) : 1.0f;
