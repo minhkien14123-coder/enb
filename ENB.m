@@ -2258,6 +2258,8 @@ static float dot3(V3 a, float x, float y, float z) { return a.x * x + a.y * y + 
 static float gCamRef[12];
 static volatile BOOL gCamRefOK;
 
+static volatile BOOL gHideAll;   // chế độ ẩn toàn bộ nút: bật / tắt trong menu
+
 static void carScript(void) {
     float wet = 0, flow = 0, flowT = 0, stillT = 0;   // flow: còn mưa bao nhiêu; hai đồng hồ cho giọt chảy / giọt đọng
     CFTimeInterval last = CACurrentMediaTime();
@@ -2265,6 +2267,11 @@ static void carScript(void) {
     for (;;) {
         CFTimeInterval now = CACurrentMediaTime();
         float dt = (float)(now - last); last = now; gShvAt = now;
+
+        // ẩn chữ / biểu tượng HUD khi đang ở chế độ ẩn, giữ nguyên mini map (phải gọi lại mỗi khung)
+        if (gHideAll && shvInit && shvPush && shvCall)
+            for (uint64_t id = 1; id <= 22; id++)
+                if (id != 19) NV(0x6806C51AD12B83B8ULL, id);   // HIDE_HUD_COMPONENT_THIS_FRAME; chừa 19 = vòng chọn vũ khí
 
         // Bản đồ / HUD đang ẩn, hoặc đang chuyển nhân vật (camera bay trên trời): không chừa ô mini map.
         if (shvInit && shvPush && shvCall) {
@@ -3825,7 +3832,46 @@ static NSString *convertFX(NSString *text, int *count) {
 @property (nonatomic, strong) CAGradientLayer *back;
 @end
 
+// lớp này (hoặc con cháu của nó) có phải là chỗ game vẽ hình không
+static BOOL hasGameLayer(CALayer *l) {
+    if ([l isKindOfClass:[CAMetalLayer class]]) return YES;
+    for (CALayer *c in l.sublayers) if (hasGameLayer(c)) return YES;
+    return NO;
+}
+static NSMapTable *gSavedAlpha;   // view đã làm ẩn -> độ mờ cũ
+static void hideOverlays(UIView *v, UIView *keepA, UIView *keepB) {
+    for (UIView *sub in v.subviews) {
+        if (sub == keepA || sub == keepB) continue;   // chừa menu ENB để còn mở lại
+        if (hasGameLayer(sub.layer)) { hideOverlays(sub, keepA, keepB); continue; }   // giữ hình game, chỉ ẩn thứ nằm trên
+        if (sub.alpha <= 0.0115) continue;
+        if (![gSavedAlpha objectForKey:sub]) [gSavedAlpha setObject:@(sub.alpha) forKey:sub];
+        sub.alpha = 0.011;   // dưới 0.01 thì iOS không nhận chạm nữa
+    }
+}
+
 @implementation ENBMenu
+
+- (void)applyHide {
+    if (!gSavedAlpha) gSavedAlpha = [NSMapTable weakToStrongObjectsMapTable];
+    for (UIScene *s in ((UIApplication *)[UIK(UIApplication) sharedApplication]).connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) hideOverlays(w, self.button, self.panel);
+    }
+    self.button.alpha = 0.011;   // vô hình nhưng chạm đúng chỗ cũ vẫn mở menu
+}
+static NSString *hideTitle(void) { return gHideAll ? @"Hiện lại toàn bộ nút" : @"Ẩn toàn bộ nút"; }
+- (void)toggleHideAll:(UIButton *)b {
+    gHideAll = !gHideAll;
+    if (gHideAll) {
+        if (!self.panel.hidden) [self toggle];
+        [self applyHide];
+    } else {
+        for (UIView *v in [[gSavedAlpha keyEnumerator] allObjects]) v.alpha = [[gSavedAlpha objectForKey:v] doubleValue];
+        [gSavedAlpha removeAllObjects];
+        self.button.alpha = 0.05;
+    }
+    [b setTitle:hideTitle() forState:UIControlStateNormal];
+}
 
 - (UIColor *)mint:(CGFloat)a { return [UIK(UIColor) colorWithRed:0.055 green:0.647 blue:0.914 alpha:a]; }
 
@@ -4163,6 +4209,8 @@ static const uint32_t kHue[8][2] = {
     ys[4] = [self header:@"File và ô lưu" y:44 in:sys];
     [self icon:@"Nhập file PC / LUT" frame:CGRectMake(0, ys[4], sw / 2 - 3, 38) action:@selector(pickFile) in:sys];
     [self icon:@"Mặc định" frame:CGRectMake(sw / 2 + 3, ys[4], sw / 2 - 3, 38) action:@selector(reset) in:sys];
+    ys[4] += 44;
+    [self icon:hideTitle() frame:CGRectMake(0, ys[4], sw, 38) action:@selector(toggleHideAll:) in:sys];
     ys[4] += 44;
     [self icon:@"Chia sẻ enb.ini" frame:CGRectMake(0, ys[4], sw / 2 - 3, 36) action:@selector(shareINI) in:sys];
     [self icon:@"Copy cấu hình" frame:CGRectMake(sw / 2 + 3, ys[4], sw / 2 - 3, 36) action:@selector(copyConfig) in:sys];
@@ -4657,6 +4705,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     if (self.button.superview != win) { [win addSubview:self.panel]; [win addSubview:self.button]; }
     [win bringSubviewToFront:self.panel];
     [win bringSubviewToFront:self.button];
+    if (gHideAll) [self applyHide];   // nút mới hiện ra cũng được ẩn
 }
 @end
 
