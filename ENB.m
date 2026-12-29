@@ -63,6 +63,7 @@
 #import <os/lock.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <string.h>
 #include <math.h>
 #include <stdarg.h>
@@ -3841,6 +3842,9 @@ static NSString *convertFX(NSString *text, int *count) {
 @property (nonatomic) NSUInteger hueNext;
 @property (nonatomic) int hue;
 @property (nonatomic, strong) CAGradientLayer *back;
+@property (nonatomic, strong) UILabel *ramLabel;
+@property (nonatomic, strong) UISwitch *swENB;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *gameValues;
 @end
 
 // lớp này (hoặc con cháu của nó) có phải là chỗ game vẽ hình không
@@ -3860,7 +3864,187 @@ static void hideOverlays(UIView *v, UIView *keepA, UIView *keepB) {
     }
 }
 
+// RAM tính bằng byte. "Máy trống" là ước lượng (trang trống + trang ít dùng).
+static NSString *ramText(void) {
+    const double GB = 1073741824.0;
+    double total = (double)NSProcessInfo.processInfo.physicalMemory;
+    static mach_port_t host;
+    if (!host) host = mach_host_self();
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+    vm_size_t page = 0;
+    host_page_size(host, &page);
+    NSString *sys = @"Máy còn trống: không đọc được";
+    if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS)
+        sys = [NSString stringWithFormat:@"Máy còn trống: ~%.2f / %.1f GB",
+               ((double)vm.free_count + (double)vm.inactive_count) * (double)page / GB, total / GB];
+    task_vm_info_data_t ti;
+    mach_msg_type_number_t tn = TASK_VM_INFO_COUNT;
+    double used = 0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&ti, &tn) == KERN_SUCCESS) used = (double)ti.phys_footprint;
+    size_t (*avail)(void) = (size_t (*)(void))dlsym(RTLD_DEFAULT, "os_proc_available_memory");
+    NSString *more = avail ? [NSString stringWithFormat:@"%.2f GB", (double)avail() / GB] : @"?";
+    return [NSString stringWithFormat:@"%@\nGame đang dùng: %.2f GB\nGame còn dùng thêm được: %@", sys, used / GB, more];
+}
+
+// ----- cài đặt đồ hoạ của game (settings.xml) -----
+static const struct { const char *tag, *title; float lo, hi, step; } kGame[] = {
+    {"TextureQuality", "Vân bề mặt", 0, 2, 1}, {"ShaderQuality", "Đổ màu", 0, 2, 1},
+    {"ShadowQuality", "Bóng", 0, 3, 1}, {"Shadow_SoftShadows", "Bóng mềm", 0, 5, 1},
+    {"ReflectionQuality", "Phản chiếu", 0, 3, 1}, {"ReflectionMSAA", "Khử răng cưa p.chiếu", 0, 4, 1},
+    {"WaterQuality", "Nước", 0, 2, 1}, {"ParticleQuality", "Hạt, khói", 0, 3, 1},
+    {"GrassQuality", "Cỏ", 0, 3, 1}, {"SSAO", "Bóng khe (AO)", 0, 2, 1},
+    {"PostFX", "Hậu kỳ", 0, 3, 1}, {"MotionBlurStrength", "Mờ chuyển động", 0, 1, 0.1f},
+    {"DoF", "Xoá phông (0/1)", 0, 1, 1}, {"AnisotropicFiltering", "Lọc bất đẳng hướng", 0, 16, 2},
+    {"Tessellation", "Chia lưới bề mặt", 0, 3, 1},
+    {"LodScale", "Tầm nhìn (1 = Full)", 0, 1, 0.1f},
+};
+#define GAME_N ((int)(sizeof(kGame) / sizeof(kGame[0])))
+
+// tên mức theo thứ tự số 0, 1, 2…; ô trống là số app không dùng
+static NSString *gameName(int i, NSString *raw) {
+    static NSDictionary *map;
+    if (!map) map = @{
+        @"TextureQuality": @"Normal|High|Very High", @"ShaderQuality": @"Normal|High|Very High",
+        @"ShadowQuality": @"Off|Normal|High|Very High", @"Shadow_SoftShadows": @"Sharp|Soft||Softest",
+        @"ReflectionQuality": @"Normal|High|Very High|Ultra", @"ReflectionMSAA": @"Off||2x||4x",
+        @"WaterQuality": @"Normal|High|Very High", @"ParticleQuality": @"Normal|High|Very High|Ultra",
+        @"GrassQuality": @"Normal|High|Very High|Ultra", @"SSAO": @"Off|Normal|High",
+        @"PostFX": @"Normal|High|Very High|Ultra",
+    };
+    NSArray<NSString *> *names = [map[@(kGame[i].tag)] componentsSeparatedByString:@"|"];
+    int v = raw.intValue;
+    return v >= 0 && v < (int)names.count && names[(NSUInteger)v].length ? names[(NSUInteger)v] : raw;
+}
+static NSString *gamePath(void) {
+    static NSString *found;
+    if (found) return found;
+    NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:NSHomeDirectory()];
+    for (NSString *rel in en) {
+        if (en.level > 7) { [en skipDescendants]; continue; }
+        if (![rel.lastPathComponent.lowercaseString isEqualToString:@"settings.xml"]) continue;
+        NSString *p = [NSHomeDirectory() stringByAppendingPathComponent:rel];
+        NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+        if ([t containsString:@"<graphics>"]) { found = p; ENBLog(@"settings.xml: %@", p); break; }
+    }
+    return found;
+}
+static NSString *gameText(void) {
+    NSString *p = gamePath();
+    return p ? [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] : nil;
+}
+static NSTextCheckingResult *gameMatch(NSString *t, int i) {
+    if (!t) return nil;
+    NSString *pat = [NSString stringWithFormat:@"<%s\\s+value=\"([^\"]*)\"", kGame[i].tag];
+    return [[NSRegularExpression regularExpressionWithPattern:pat options:0 error:nil]
+            firstMatchInString:t options:0 range:NSMakeRange(0, t.length)];
+}
+
 @implementation ENBMenu
+
+- (void)gameRefresh {
+    NSString *t = gameText();
+    for (int i = 0; i < (int)self.gameValues.count; i++) {
+        NSTextCheckingResult *m = gameMatch(t, i);
+        self.gameValues[i].text = m ? gameName(i, [t substringWithRange:[m rangeAtIndex:1]]) : @"-";
+    }
+}
+- (void)gameStep:(UIButton *)b {
+    int i = (int)labs((long)b.tag) - 1;
+    NSString *t = gameText();
+    NSTextCheckingResult *m = gameMatch(t, i);
+    if (!m) { self.status.text = @"Không có mục này trong settings.xml"; return; }
+    NSString *old = [t substringWithRange:[m rangeAtIndex:1]], *val;
+    BOOL isBool = [old isEqualToString:@"true"] || [old isEqualToString:@"false"];
+    if (isBool) val = b.tag > 0 ? @"true" : @"false";
+    else {
+        float cur = old.floatValue;
+        float v = clampf(cur + (b.tag > 0 ? kGame[i].step : -kGame[i].step), kGame[i].lo, fmaxf(kGame[i].hi, cur));
+        // bỏ qua số không có tên (Soft Shadows, MSAA)
+        if (gameName(i, @"0").intValue == 0 && ![gameName(i, @"0") isEqualToString:@"0"]) {
+            NSString *n = [NSString stringWithFormat:@"%d", (int)lroundf(v)];
+            if ([gameName(i, n) isEqualToString:n]) v = clampf(v + (b.tag > 0 ? 1 : -1), kGame[i].lo, fmaxf(kGame[i].hi, cur));
+        }
+        val = [old containsString:@"."] ? [NSString stringWithFormat:@"%.6f", v] : [NSString stringWithFormat:@"%d", (int)lroundf(v)];
+    }
+    NSString *bak = [gamePath() stringByAppendingString:@".enbbak"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:bak]) [NSFileManager.defaultManager copyItemAtPath:gamePath() toPath:bak error:nil];
+    NSString *out = [t stringByReplacingCharactersInRange:[m rangeAtIndex:1] withString:val];
+    BOOL ok = [out writeToFile:gamePath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    self.status.text = ok ? @"Đã ghi. Tắt hẳn game rồi mở lại." : @"Không ghi được file";
+    [self gameRefresh];
+}
+- (void)gameRestore {
+    NSString *p = gamePath();
+    NSData *d = p ? [NSData dataWithContentsOfFile:[p stringByAppendingString:@".enbbak"]] : nil;
+    BOOL ok = d && [d writeToFile:p atomically:YES];
+    self.status.text = ok ? @"Đã trả về cài đặt cũ" : @"Chưa có bản sao lưu";
+    [self gameRefresh];
+}
+- (CGFloat)gamePageIn:(UIScrollView *)pg {
+    CGFloat w = pg.bounds.size.width;
+    CGFloat y = [self header:@"Đồ hoạ game (vào lại mới ăn)" y:0 in:pg];
+    if (!gamePath()) {
+        UILabel *l = [self label:@"Không tìm thấy settings.xml của game." frame:CGRectMake(8, y, w - 16, 40)];
+        l.numberOfLines = 2;
+        [pg addSubview:l];
+        return y + 44;
+    }
+    self.gameValues = [NSMutableArray array];
+    for (int i = 0; i < GAME_N; i++) {
+        UILabel *name = [self label:@(kGame[i].title) frame:CGRectMake(4, y, w - 172, 32)];
+        name.adjustsFontSizeToFitWidth = YES;
+        [pg addSubview:name];
+        [self icon:@"−" frame:CGRectMake(w - 164, y, 34, 32) action:@selector(gameStep:) in:pg].tag = -(i + 1);
+        UILabel *v = [self label:@"" frame:CGRectMake(w - 128, y, 92, 32)];
+        v.textAlignment = NSTextAlignmentCenter;
+        v.adjustsFontSizeToFitWidth = YES;
+        [pg addSubview:v];
+        [self.gameValues addObject:v];
+        [self icon:@"+" frame:CGRectMake(w - 34, y, 34, 32) action:@selector(gameStep:) in:pg].tag = i + 1;
+        y += 38;
+    }
+    [self icon:@"Trả về cài đặt cũ" frame:CGRectMake(0, y, w, 36) action:@selector(gameRestore) in:pg];
+    [self gameRefresh];
+    return y + 42;
+}
+
+- (void)fxSwitch:(UISwitch *)s {
+    if (s.tag == 1) {
+        self.power.on = s.on;
+        [self powerChanged];
+    } else {
+        [NSUserDefaults.standardUserDefaults setBool:!s.on forKey:s.tag == 2 ? @"fxSSROff" : @"fxRainOff"];
+    }
+    self.status.text = [NSString stringWithFormat:@"%@ đã %@.", s.tag == 1 ? @"ENB" : s.tag == 2 ? @"SSR" : @"RainFX", s.on ? @"bật" : @"tắt"];
+}
+- (CGFloat)controlPanelIn:(UIScrollView *)pg {
+    CGFloat w = pg.bounds.size.width;
+    CGFloat y = [self header:@"Bảng điều khiển" y:0 in:pg];
+    self.ramLabel = [self label:ramText() frame:CGRectMake(8, y, w - 16, 54)];
+    self.ramLabel.numberOfLines = 3;
+    self.ramLabel.textColor = [self rgb:0x5CEBBF a:1];
+    [pg addSubview:self.ramLabel];
+    y += 60;
+    NSArray<NSString *> *names = @[@"ENB", @"SSR (phản chiếu)", @"RainFX (giọt mưa)"];
+    const char *marks[] = { NULL, "SSR_MenuSwitch", "RainFX_MenuSwitch" };
+    for (int i = 0; i < 3; i++) {
+        NSString *name = names[(NSUInteger)i];
+        // không thấy dấu hiệu: dylib chưa nạp hoặc còn là bản cũ
+        if (marks[i] && !dlsym(RTLD_DEFAULT, marks[i])) name = [name stringByAppendingString:@" - chưa thấy"];
+        [pg addSubview:[self label:name frame:CGRectMake(8, y, w - 72, 31)]];
+        UISwitch *s = [[UIK(UISwitch) alloc] initWithFrame:CGRectMake(w - 55, y, 51, 31)];
+        s.tag = i + 1;
+        s.onTintColor = [self mint:0.85];
+        s.on = i == 0 ? gCfg.enable > 0.5f
+                      : ![NSUserDefaults.standardUserDefaults boolForKey:i == 1 ? @"fxSSROff" : @"fxRainOff"];
+        [s addTarget:self action:@selector(fxSwitch:) forControlEvents:UIControlEventValueChanged];
+        [pg addSubview:s];
+        if (i == 0) self.swENB = s;
+        y += 38;
+    }
+    return y + 4;
+}
 
 - (void)applyHide {
     if (!gSavedAlpha) gSavedAlpha = [NSMapTable weakToStrongObjectsMapTable];
@@ -4148,11 +4332,11 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *bar = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(10, 44, W - 20, 40)];
     bar.showsHorizontalScrollIndicator = NO;
     [self.panel addSubview:bar];
-    NSArray<NSString *> *tabNames = @[@"Preset", @"Màu sắc", @"Ánh sáng", @"DLSS & Nét", @"Hệ thống"];
-    CGFloat tw = MAX((W - 20 - 24) / 5, 84);
+    NSArray<NSString *> *tabNames = @[@"Preset", @"Màu sắc", @"Ánh sáng", @"DLSS & Nét", @"Hệ thống", @"Game"];
+    CGFloat tw = MAX((W - 20 - 24) / 6, 84);
     self.pages = [NSMutableArray array];
     self.tabs = [NSMutableArray array];
-    for (int t = 0; t < 5; t++) {
+    for (int t = 0; t < 6; t++) {
         UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(t * (tw + 6), 4, tw, 32) action:@selector(tab:)];
         b.layer.cornerRadius = 16;
         b.tag = t;
@@ -4162,7 +4346,7 @@ static const uint32_t kHue[8][2] = {
         [self.panel addSubview:pg];
         [self.pages addObject:pg];
     }
-    bar.contentSize = CGSizeMake(5 * (tw + 6) - 6, 40);
+    bar.contentSize = CGSizeMake(6 * (tw + 6) - 6, 40);
     self.status = [self label:@"Chạm tên thanh trượt để về mặc định" frame:CGRectMake(18, H - 21, W - 36, 16)];
     self.status.font = [UIK(UIFont) systemFontOfSize:11];
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
@@ -4197,7 +4381,7 @@ static const uint32_t kHue[8][2] = {
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
     BOOL used[256] = { NO };
-    CGFloat ys[5] = { 0, 44, 44, 44, 44 };
+    CGFloat ys[6] = { 0, 44, 44, 44, 44, 0 };
     // Tìm kiếm nhanh độc lập ở đầu từng tab chỉnh thông số.
     for (int tab = 1; tab <= 4; ++tab) {
         UITextField *search = [[UIK(UITextField) alloc] initWithFrame:CGRectMake(8, 5, self.pages[tab].bounds.size.width - 16, 32)];
@@ -4283,7 +4467,8 @@ static const uint32_t kHue[8][2] = {
         {"QV High", 21, 0x15803d, 0x0c2a17}, {"QV Medium", 22, 0xb45309, 0x2c1606},
         {"QV Low", 23, 0x64748b, 0x1e293b}, {"Siêu mượt", 24, 0x059669, 0x064e3b},
     };
-    CGFloat y = [self header:@"Bộ cài sẵn" y:0 in:home];
+    CGFloat y = [self controlPanelIn:home];
+    y = [self header:@"Bộ cài sẵn" y:y in:home];
     int np = (int)(sizeof(pre) / sizeof(pre[0]));
     self.presetTiles = [NSMutableArray array];
     for (int i = 0; i < np; i++) {
@@ -4348,7 +4533,8 @@ static const uint32_t kHue[8][2] = {
         [self.lookTiles addObject:b];
     }
     ys[0] = y + ((nl + 1) / 2) * 44;
-    for (int t = 0; t < 5; t++) self.pages[t].contentSize = CGSizeMake(self.pages[t].bounds.size.width, ys[t] + 8);
+    ys[5] = [self gamePageIn:self.pages[5]];
+    for (int t = 0; t < 6; t++) self.pages[t].contentSize = CGSizeMake(self.pages[t].bounds.size.width, ys[t] + 8);
     [self tab:self.tabs[0]];
     [self refresh];
 }
@@ -4357,7 +4543,7 @@ static const uint32_t kHue[8][2] = {
     int n = (int)b.tag;
     self.back.colors = @[(__bridge id)[self rgb:kHue[n][1] a:1].CGColor, (__bridge id)[self rgb:0x0b1020 a:1].CGColor];
     self.panel.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14].CGColor;
-    for (int t = 0; t < 5; t++) {
+    for (int t = 0; t < 6; t++) {
         BOOL on = t == b.tag;
         self.pages[t].hidden = !on;
         self.tabs[t].backgroundColor = on ? [self rgb:0x0EA5E9 a:1.0] : [UIK(UIColor) colorWithWhite:1 alpha:0.06];
@@ -4448,6 +4634,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         b.alpha = on ? 1.0 : 0.5;
     }
     self.power.on = gCfg.enable > 0.5f;
+    self.swENB.on = self.power.on;
+    self.ramLabel.text = ramText();
     for (int i = 0; i < (int)self.sliders.count; i++) [self show:i];
     for (UIButton *b in self.lookTiles) {
         BOOL on = b.tag == (int)(gCfg.lookId + 0.5f);
@@ -4482,7 +4670,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     if (![t writeToFile:iniPath() atomically:YES encoding:NSUTF8StringEncoding error:&err]) ENBLog(@"không lưu được enb.ini: %@", err);
     self.seen = iniDate();
 }
-- (void)powerChanged { gCfg.enable = self.power.on ? 1 : 0; [self save]; }
+- (void)powerChanged { gCfg.enable = self.power.on ? 1 : 0; self.swENB.on = self.power.on; [self save]; }
 - (void)preset:(UIButton *)b {
     float on = gCfg.enable;
     gCfg = gDefault;
@@ -4697,6 +4885,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     probeCamera();
     if (self.panel && !self.panel.hidden) {
         [self status_tick];
+        self.ramLabel.text = ramText();
     }
     UIWindow *win = nil;
     for (UIScene *s in ((UIApplication *)[UIK(UIApplication) sharedApplication]).connectedScenes) {
