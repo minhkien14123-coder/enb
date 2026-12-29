@@ -1522,7 +1522,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             float mxL = max(c.r, max(c.g, c.b));
             float satL = (mxL - min(c.r, min(c.g, c.b))) / max(mxL, 1e-3f);
             float isLamp = saturate(smoothstep(0.62f, 0.85f, mxL) * smoothstep(0.55f, 0.80f, satL) + smoothstep(0.80f, 0.94f, luma(c)));
-            keepCarRain *= mix(1.0f, 0.72f, isLamp);
+            keepCarRain *= mix(1.0f, 0.90f, isLamp);
             if (keepCarRain > 0.001f) {
                 float4 carP = float4(P0, 1.0f);
                 float rainFlow = saturate(max(car.rain.z, smoothstep(0.0f, 0.5f, car.up.w)));   // tạnh mưa nước còn chảy chậm
@@ -1714,12 +1714,13 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 drop += room * float3(0.36f, 0.39f, 0.46f) * ((glint1 * (0.24f + 0.80f * spark) + 0.15f * glint2 + 0.07f * rimL) * nk);   // chấm sáng ánh trời đêm
                                 drop += room * lampColor * (glint1 * 1.35f * spark + glint2 * 0.18f + rimL * 0.16f) * nightLamp * (1.0f - 0.6f * isLamp);
                                 // Hiệu ứng thấu kính bẻ cong ánh sáng đèn qua giọt nước trong suốt
-                                float3 lampLens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * (1.4f + 2.4f * lensCurve) * px, level(0.0f)).rgb;
-                                float coreClip = smoothstep(0.85f, 0.98f, luma(c));
-                                float rimContrast = 1.0f - edgeDark * 0.22f * coreClip;
-                                float3 lampDrop = clamp(lampLens * rimContrast, float3(0.0f), float3(1.0f))
-                                                + normalize(max(lampLens, float3(0.01f))) * (caustic * 0.18f + glint1 * 0.08f);
-                                drop = mix(drop, lampDrop, isLamp * 0.85f);
+                                float3 lampLens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * (3.5f + 4.5f * lensCurve) * px, level(0.0f)).rgb;
+                                float coreClip = smoothstep(0.65f, 0.95f, luma(c));
+                                float3 lampCore = min(lampLens, float3(mix(0.95f, 0.58f, coreClip)));
+                                float rim3D = 1.0f - (edgeDark * 0.58f + bottomShadow * 0.42f) * (0.55f + 0.45f * coreClip);
+                                float3 lampHighlight = float3(1.0f) * (glint1 * 0.45f + rimL * 0.20f) + normalize(max(c, float3(0.01f))) * (caustic * 0.35f);
+                                float3 lampDrop = clamp(lampCore * rim3D + lampHighlight, float3(0.0f), float3(1.05f));
+                                drop = mix(drop, lampDrop, isLamp * 0.95f);
                                 c = mix(c, drop, bead * wetBody * mix(0.80f, 1.0f, tw));
                             }
                         }
