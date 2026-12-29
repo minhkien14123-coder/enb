@@ -360,12 +360,12 @@ float hudCalm(float2 uv) { return 0.0f; }
             float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
             c = mix(float3(l2), c, 1.08f + 0.16f * (1.0f - sat));
         }
-        else if (id >= 15 && id <= 19) {   // bộ màu phim đậm: 15 chân thực, 16 trầm, 17 lạnh, 18 ấm, 19 chiếu rạp
-            float gm = id == 15 ? 1.06f : (id == 16 ? 1.12f : (id == 17 ? 1.14f : (id == 18 ? 1.10f : (1.12f))));
-            float st = id == 15 ? 0.90f : (id == 16 ? 0.88f : (id == 17 ? 0.84f : (id == 18 ? 0.94f : (0.92f))));
-            float3 sh = id == 15 ? float3(1.000f, 1.000f, 1.000f) : (id == 16 ? float3(1.000f, 1.000f, 1.000f) : (id == 17 ? float3(0.920f, 1.000f, 1.080f) : (id == 18 ? float3(1.030f, 1.000f, 0.940f) : (float3(0.880f, 1.030f, 1.090f)))));
-            float3 hl = id == 15 ? float3(1.035f, 1.005f, 0.955f) : (id == 16 ? float3(1.020f, 1.000f, 0.970f) : (id == 17 ? float3(0.970f, 1.000f, 1.030f) : (id == 18 ? float3(1.080f, 1.010f, 0.890f) : (float3(1.090f, 1.000f, 0.890f)))));
-            float ks = id == 15 ? 0.16f : (id == 19 ? 0.24f : 0.22f);
+        else if (id >= 16 && id <= 20) {   // bộ màu phim đậm: 16 chân thực, 17 trầm, 18 lạnh, 19 ấm, 20 chiếu rạp
+            float gm = id == 16 ? 1.06f : (id == 17 ? 1.12f : (id == 18 ? 1.14f : (id == 19 ? 1.10f : (1.12f))));
+            float st = id == 16 ? 0.90f : (id == 17 ? 0.88f : (id == 18 ? 0.84f : (id == 19 ? 0.94f : (0.92f))));
+            float3 sh = id == 16 ? float3(1.000f, 1.000f, 1.000f) : (id == 17 ? float3(1.000f, 1.000f, 1.000f) : (id == 18 ? float3(0.920f, 1.000f, 1.080f) : (id == 19 ? float3(1.030f, 1.000f, 0.940f) : (float3(0.880f, 1.030f, 1.090f)))));
+            float3 hl = id == 16 ? float3(1.035f, 1.005f, 0.955f) : (id == 17 ? float3(1.020f, 1.000f, 0.970f) : (id == 18 ? float3(0.970f, 1.000f, 1.030f) : (id == 19 ? float3(1.080f, 1.010f, 0.890f) : (float3(1.090f, 1.000f, 0.890f)))));
+            float ks = id == 16 ? 0.16f : (id == 20 ? 0.24f : 0.22f);
             c = pow(max(c, float3(0.0f)), float3(gm));
             c = mix(c, c * c * (3.0f - 2.0f * c), ks);
             float3 over = max(c - 0.66f, float3(0.0f));
@@ -2465,9 +2465,9 @@ static void applyPreset(int n) {
         if (n == 38) { gCfg.exposure = 0.95f; gCfg.bloom = 0.025f; gCfg.highlights = -0.30f; gCfg.ao = 0.35f; gCfg.vignette = 0.12f; }
         return;
     }
-    if (n == 39 || (n >= 43 && n <= 46)) {   // bộ màu phim đậm
+    if (n >= 50 && n <= 54) {   // bộ màu phim đậm
         applyPreset(38);
-        gCfg.lookId = n == 39 ? 15 : 16 + (n - 43);
+        gCfg.lookId = 16 + (n - 50);
         return;
     }
     if (n == 47 || n == 48) {   // DLSS 5 + màu phim đậm: 47 đầy đủ (nặng), 48 bản mượt
@@ -2792,7 +2792,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"skyboost"]) gCfg.skyBoost = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"sunglow"]) gCfg.sunGlow = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"agx"]) gCfg.agx = clampf(v, 0.0f, 1.0f);
-        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 19.0f);
+        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 20.0f);
         else if ([k isEqualToString:@"lookamt"]) gCfg.lookAmt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"orton"]) gCfg.orton = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"glow"]) gCfg.underglow = clampf(v, 0.0f, 1.5f);
@@ -4154,11 +4154,33 @@ static const uint32_t kHue[8][2] = {
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
         {"DLSS 5 Phim đậm", 47, 0x76b900, 0x111111}, {"DLSS 5 Đậm (mượt)", 48, 0x4d7c0f, 0x1c1917},
         {"Đời thực đậm", 38, 0x14532d, 0x1c1917},
-        {"Đậm chân thực", 39, 0x6b7280, 0x1f2937},
-        {"Đậm trầm", 43, 0x3f4a3c, 0x111111},
-        {"Đậm lạnh", 44, 0x1e3a5f, 0x0b1020},
-        {"Đậm ấm", 45, 0x7c4a1e, 0x1c100a},
-        {"Phim rạp đậm", 46, 0x0e7490, 0x7c2d12},
+        {"Đậm chân thực", 50, 0x6b7280, 0x1f2937},
+        {"Đậm trầm", 51, 0x3f4a3c, 0x111111},
+        {"Đậm lạnh", 52, 0x1e3a5f, 0x0b1020},
+        {"Đậm ấm", 53, 0x7c4a1e, 0x1c100a},
+        {"Phim rạp đậm", 54, 0x0e7490, 0x7c2d12},
+        {"Chân thực đậm Max", 43, 0x0b1220, 0x2563eb},
+        {"Màu mới: Trong trẻo", 34, 0x38bdf8, 0x15803d}, {"Màu mới: Ấm áp", 35, 0xf59e0b, 0x9a3412},
+        {"Màu mới: Chiếu rạp", 36, 0x0e7490, 0xb45309}, {"Màu mới: Đêm sâu", 37, 0x1e3a8a, 0x020617},
+        {"DLSS 5 Natural Detail", 33, 0x76b900, 0x312e81},
+        {"DLSS 5 Real (PC)", 30, 0x7c3aed, 0x0f766e},
+        {"Ultra Sharp 4K", 29, 0x0ea5e9, 0x312e81},
+        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e},
+        {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
+        {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
+        {"Kiểu QuantV", 40, 0x0f766e, 0x831843}, {"Kiểu NVE", 41, 0xf59e0b, 0x2563eb},
+        {"Tự nhiên", 1, 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", 2, 0x1f6f8b, 0xb5653a},
+        {"Sống động", 3, 0xd9468f, 0x6a3fd0}, {"Mưa lạnh", 4, 0x4a6a8a, 0x1c2a3e},
+        {"PC Real", 5, 0x8a7a5a, 0x3a3428}, {"Photoreal iOS", 6, 0x2f8f83, 0x1a3f5c},
+        {"PC Crisp", 7, 0x2563eb, 0x0f2460}, {"Giờ vàng", 8, 0xf59e0b, 0xb0392b},
+        {"Showroom", 9, 0x52525b, 0x0b0b12}, {"Mộng mơ", 10, 0xc084fc, 0xf0a6b8},
+        {"Cyberpunk", 11, 0xe11d74, 0x0891b2}, {"Đêm tự nhiên", 12, 0x1e3a5f, 0x080d18},
+        {"Mưa chân thực", 13, 0x647f98, 0x243746}, {"Trời âm u", 14, 0x94a3b8, 0x475569},
+        {"Documentary", 15, 0x64745f, 0x343b32}, {"Vivid tự nhiên", 16, 0x65a30d, 0x1e5260},
+        {"QuantV gốc", 17, 0x0f766e, 0x831843}, {"QV Hyper", 18, 0x7c3aed, 0x1e1033},
+        {"QV Ultra", 19, 0x4f46e5, 0x14123a}, {"QV Very High", 20, 0x0f766e, 0x0b2b2a},
+        {"QV High", 21, 0x15803d, 0x0c2a17}, {"QV Medium", 22, 0xb45309, 0x2c1606},
+        {"QV Low", 23, 0x64748b, 0x1e293b}, {"Siêu mượt", 24, 0x059669, 0x064e3b},
     };
     CGFloat y = [self header:@"Bộ cài sẵn" y:0 in:home];
     int np = (int)(sizeof(pre) / sizeof(pre[0]));
@@ -4191,12 +4213,27 @@ static const uint32_t kHue[8][2] = {
     y += 42;
     y = [self header:@"Màu phim" y:y in:home];
     static const struct { const char *name; int tag; uint32_t a, b; } lk[] = {
-        {"Gốc", 0, 0x475569, 0x334155}, {"Đời thực đậm", 14, 0x14532d, 0x1c1917},
-        {"Đậm chân thực", 15, 0x6b7280, 0x1f2937},
-        {"Đậm trầm", 16, 0x3f4a3c, 0x111111},
-        {"Đậm lạnh", 17, 0x1e3a5f, 0x0b1020},
-        {"Đậm ấm", 18, 0x7c4a1e, 0x1c100a},
-        {"Phim rạp đậm", 19, 0x0e7490, 0x7c2d12},
+        {"Gốc", 0, 0x475569, 0x334155},
+        {"Teal Orange", 1, 0x0e7490, 0xea7a2f},
+        {"Kodak", 2, 0xd97706, 0x7c4a1e},
+        {"Fuji", 3, 0x10b981, 0x1e5f74},
+        {"Neon", 4, 0xdb2777, 0x0ea5e9},
+        {"Hoài cổ", 5, 0xb08968, 0x6b5b4d},
+        {"Đen trắng", 6, 0xd4d4d8, 0x18181b},
+        {"Đêm xanh", 7, 0x1d4ed8, 0x0b1026},
+        {"Nắng Cali", 8, 0xfbbf24, 0xf97373},
+        {"Đêm mưa", 9, 0x0f766e, 0x831843},
+        {"Trong trẻo", 10, 0x38bdf8, 0x15803d},
+        {"Ấm áp", 11, 0xf59e0b, 0x9a3412},
+        {"Phim chiếu rạp", 12, 0x0e7490, 0xb45309},
+        {"Đêm sâu", 13, 0x1e3a8a, 0x020617},
+        {"Đời thực đậm", 14, 0x14532d, 0x1c1917},
+        {"Chân thực đậm chuẩn", 15, 0x0b1220, 0x2563eb},
+        {"Đậm chân thực", 16, 0x6b7280, 0x1f2937},
+        {"Đậm trầm", 17, 0x3f4a3c, 0x111111},
+        {"Đậm lạnh", 18, 0x1e3a5f, 0x0b1020},
+        {"Đậm ấm", 19, 0x7c4a1e, 0x1c100a},
+        {"Phim rạp đậm", 20, 0x0e7490, 0x7c2d12},
     };
     int nl = (int)(sizeof(lk) / sizeof(lk[0]));
     self.lookTiles = [NSMutableArray array];
