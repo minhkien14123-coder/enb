@@ -1555,8 +1555,8 @@ float hudCalm(float2 uv) { return 0.0f; }
             }
             if (keepCarRain > 0.001f) {
                 float4 carP = float4(P0, 1.0f);
-                float rainFlow = saturate(car.rain.z);
-                float wetBody = saturate(car.up.w * p.carRain) * keepCarRain;
+                float rainFlow = saturate(max(car.rain.z, smoothstep(0.0f, 0.5f, car.up.w)));
+                float wetBody = smoothstep(0.0f, 0.40f, car.up.w) * saturate(p.carRain) * keepCarRain;
                 int carN = min(int(car.info.x), 16);
                 float2 ex = float2(px.x, 0.0f), ey = float2(0.0f, px.y);
                 float3 xr = posCar(dep, uv + ex, aspect, p, car) - P0, xl = P0 - posCar(dep, uv - ex, aspect, p, car);
@@ -1677,13 +1677,18 @@ float hudCalm(float2 uv) { return 0.0f; }
                             float rm = size * (layer == 0 ? 0.033f : (layer == 1 ? 0.020f : 0.012f));
                             rm *= mix(0.45f, 1.10f, hash21(key + 57.2f)) * farK * (topFace ? 0.80f : 1.0f);
                             float r = min(rm * scale, 0.33f) * shrink;
-                            float2 d = fract(cell) - (0.34f + 0.32f * float2(hash21(key + 7.1f), hash21(key + 31.7f)));
+                            float2 at = 0.34f + 0.32f * float2(hash21(key + 7.1f), hash21(key + 31.7f));
+                            // tạnh mưa: hạt trên mặt đứng trôi xuống từ từ, mỗi hạt một tốc độ
+                            if (side > 0.5f) at.y = max(at.y - (1.0f - car.up.w) * 0.45f * hash21(key + 71.9f), min(at.y, r * 1.15f));
+                            float2 d = fract(cell) - at;
                             if (side > 0.5f) d.y *= d.y > 0.0f ? 0.84f : 1.10f;
                             float wob = 1.0f + 0.10f * sin(atan2(d.y, d.x + 1e-5f) * 3.0f + 40.0f * hash21(key + 3.3f));
                             float dn = length(d) / r * wob;
                             float aa = clamp(pxM * scale / r * 0.8f, 0.04f, 0.6f);
                             float visibility = 1.0f - smoothstep(2.4f, 4.5f, pxM * scale / max(r, 1e-5f));
                             float m = (1.0f - smoothstep(1.0f - aa, 1.0f + aa, dn)) * visibility * fade * (1.0f - 0.9f * sweep);
+                            float h0 = hash21(key + 63.1f) * 0.9f;
+                            m *= smoothstep(h0 - 0.10f, h0 + 0.10f, car.up.w);   // khô dần: từng hạt một biến mất
                             if (m > bead) { bead = m; nd = d / r; rad = r / scale; tw = hash21(key + 44.4f); }
                         }
 
@@ -1698,7 +1703,9 @@ float hudCalm(float2 uv) { return 0.0f; }
                                          (0.05f + 0.16f * (1.0f - abs(dot(nS, normalize(-P0))))) * wetBody;
                         c = mix(c, c * 0.92f + mip4 * 0.035f, wetSheen);
                         if (trail > 0.0f) {
-                            float3 wetC = src.sample(smp, uv + float2(across * 1.6f / max(-P0.z, 1.0f), 0.0f), level(0.0f)).rgb;
+                            float2 uvW = uv + float2(across * 0.30f / max(-P0.z, 1.0f), 0.0f);
+                            if (abs(posCar(dep, uvW, aspect, p, car).z - P0.z) > 0.06f) uvW = uv;   // sát mép gương, viền xe: không kéo nền vào
+                            float3 wetC = src.sample(smp, uvW, level(0.0f)).rgb;
                             c = mix(c, wetC * 0.90f, trail * wetBody * 0.60f);
                             c += (skySpec * 0.26f + 0.040f) * (edgeT * wetBody * dayMask);
                         }
@@ -2345,12 +2352,12 @@ static void carScript(void) {
             || gCfg.underLift > 0 || gCfg.ao > 0 || gCfg.contact > 0) {
             float rawRain = asF(*N0(0x96695E368AD855F3ULL));
             float rain = gCfg.carAlways > 0.2f ? 1.0f : (rawRain > 0.02f ? clampf(0.45f + rawRain * 1.8f, 0.0f, 1.0f) : 0.0f);
-            wet += clampf(rain - wet, -dt / 14.0f, dt / 2.0f);        // ướt nhanh, khô hẳn sau khoảng 5 phút
+            wet += clampf(fminf(rain * 2.0f, 1.0f) - wet, -dt / 150.0f, dt / 2.0f);   // ướt nhanh, tạnh mưa thì khô dần trong khoảng 2 phút rưỡi
             flow += clampf(rain - flow, -dt / 10.0f, dt / 2.5f);       // tạnh mưa: nước còn chảy thêm khoảng 30 giây
             flowT = fmodf(flowT + dt * (0.25f + 0.75f * flow), 3600.0f);   // càng ít mưa chảy càng chậm
             stillT = fmodf(stillT + dt * flow, 3600.0f);               // hết mưa thì giọt đọng đứng yên
             static float runT;
-            runT = fmodf(runT + dt * 2.2f * flow, 3600.0f);            // đồng hồ riêng, nhanh hơn, cho nước lúc xe chạy
+            runT = fmodf(runT + dt * 2.2f * fmaxf(flow, wet > 0.001f ? 0.35f : 0.0f), 3600.0f);   // tạnh mưa vẫn chảy chậm            // đồng hồ riêng, nhanh hơn, cho nước lúc xe chạy
             out.rain[0] = flowT; out.rain[1] = stillT; out.rain[2] = flow; out.rain[3] = runT;
             const float D = (float)M_PI / 180.0f;
             uint64_t *v = N0(0xA200EB1EE790F448ULL);
