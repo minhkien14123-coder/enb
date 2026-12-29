@@ -1562,7 +1562,8 @@ float hudCalm(float2 uv) { return 0.0f; }
                             } else if (!twoWheel) {
                                 bool cabinY = rel.y > -0.50f && rel.y < 0.42f;
                                 bool roof = nL.z > 0.85f && rel.z > 0.45f;
-                                bool inner = abs(rel.x) < 0.70f && hi.z > 0.20f && rel.z > -0.45f && !roof;
+                                // Chỉ loại vùng lõi khoang lái; tránh ngưỡng rộng cắt nhầm kính cửa nghiêng.
+                                bool inner = abs(rel.x) < 0.40f && hi.z > 0.20f && rel.z > -0.45f && !roof;
                                 bool backFace = abs(nL.x) > 0.7f && nL.x * rel.x < 0.0f && abs(rel.x) > 0.25f;   // mặt quay vào trong xe
                                 if (cabinY && (inner || backFace)) break;
                             }
