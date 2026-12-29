@@ -1,3 +1,4 @@
+// ENB.m v55: nước mưa không còn bám vào trong khoang xe.
 // ENB.m v54: xử lý ở độ phân giải thấp hơn rồi ghép lại (nhẹ máy), giọt mưa bám xe làm lại, khung mini map sát bản đồ, menu nhiều màu.
 // ENB.m v53 Ultimate Master Edition: 13 hiệu ứng shader Metal, tìm kiếm menu, chia sẻ/copy cấu hình.
 // ENB.m v53 Ultimate Master Edition (Metal/iOS; hiệu ứng screen-space, không phải DLSS phần cứng):
@@ -358,6 +359,21 @@ float hudCalm(float2 uv) { return 0.0f; }
             float mx = max(c.r, max(c.g, c.b));
             float sat = (mx - min(c.r, min(c.g, c.b))) / max(mx, 1e-3f);
             c = mix(float3(l2), c, 1.08f + 0.16f * (1.0f - sat));
+        }
+        else if (id >= 15 && id <= 19) {   // bộ màu phim đậm: 15 chân thực, 16 trầm, 17 lạnh, 18 ấm, 19 chiếu rạp
+            float gm = id == 15 ? 1.06f : (id == 16 ? 1.12f : (id == 17 ? 1.14f : (id == 18 ? 1.10f : (1.12f))));
+            float st = id == 15 ? 0.90f : (id == 16 ? 0.88f : (id == 17 ? 0.84f : (id == 18 ? 0.94f : (0.92f))));
+            float3 sh = id == 15 ? float3(1.000f, 1.000f, 1.000f) : (id == 16 ? float3(1.000f, 1.000f, 1.000f) : (id == 17 ? float3(0.920f, 1.000f, 1.080f) : (id == 18 ? float3(1.030f, 1.000f, 0.940f) : (float3(0.880f, 1.030f, 1.090f)))));
+            float3 hl = id == 15 ? float3(1.035f, 1.005f, 0.955f) : (id == 16 ? float3(1.020f, 1.000f, 0.970f) : (id == 17 ? float3(0.970f, 1.000f, 1.030f) : (id == 18 ? float3(1.080f, 1.010f, 0.890f) : (float3(1.090f, 1.000f, 0.890f)))));
+            float ks = id == 15 ? 0.16f : (id == 19 ? 0.24f : 0.22f);
+            c = pow(max(c, float3(0.0f)), float3(gm));
+            c = mix(c, c * c * (3.0f - 2.0f * c), ks);
+            float3 over = max(c - 0.66f, float3(0.0f));
+            c -= over * over * 0.65f;
+            float l2 = luma(c);
+            float sky = saturate((c.b - max(c.r, c.g)) * 3.0f);
+            c = mix(float3(l2), c, st - 0.12f * sky);                  // trời xanh bớt gắt
+            c *= mix(sh, hl, smoothstep(0.10f, 0.70f, l2) * (1.0f - 0.6f * sky));
         }
         return saturate(c);
     }
@@ -1514,6 +1530,26 @@ float hudCalm(float2 uv) { return 0.0f; }
                         float wind = saturate(car.box[ci].bmax.w);
                         float3 nC = abs(float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS)));
                         float side = 1.0f - smoothstep(0.45f, 0.85f, nC.z);
+                        // Không cho nước bám trong khoang lái (ghế, taplo, người lái, mặt trong cửa; xe mui trần / nhìn xuyên kính)
+                        {
+                            float3 bMin = car.box[ci].bmin.xyz, bMax = car.box[ci].bmax.xyz;
+                            float3 mid = (bMin + bMax) * 0.5f;
+                            float3 halfB = max((bMax - bMin) * 0.5f, float3(0.3f));
+                            float3 rel = (q3 - mid) / halfB;                     // -1..1 theo ngang, dọc, cao
+                            float3 nL = float3(dot(car.box[ci].r0.xyz, nS), dot(car.box[ci].r1.xyz, nS), dot(car.box[ci].r2.xyz, nS));
+                            float3 camL = float3(car.box[ci].r0.w, car.box[ci].r1.w, car.box[ci].r2.w);   // vị trí camera trong hệ xe
+                            bool twoWheel = bMax.x - bMin.x < 1.25f;             // xe máy, xe đạp: không có cabin, nước bám cả xe
+                            bool camInside = !twoWheel && all(camL > bMin - 0.05f) && all(camL < bMax + 0.10f);
+                            if (camInside) {                                     // góc nhìn trong xe: chỉ còn nước trên nắp capo
+                                if (!(rel.y > 0.48f && nL.z > 0.6f && rel.z < 0.45f)) break;
+                            } else if (!twoWheel) {
+                                bool cabinY = rel.y > -0.50f && rel.y < 0.42f;
+                                bool roof = nL.z > 0.85f && rel.z > 0.45f;
+                                bool inner = abs(rel.x) < 0.70f && hi.z > 0.20f && rel.z > -0.45f && !roof;
+                                bool backFace = abs(nL.x) > 0.7f && nL.x * rel.x < 0.0f && abs(rel.x) > 0.25f;   // mặt quay vào trong xe
+                                if (cabinY && (inner || backFace)) break;
+                            }
+                        }
                         float2 sideUV = nC.x >= nC.y ? q3.yz : q3.xz;
                         float2 face = (nC.z >= nC.x && nC.z >= nC.y) ? q3.xy : sideUV;
                         float bead = 0.0f, rad = 0.0f, tw = 0.5f;   // tw: giọt này bắt sáng mạnh hay yếu
@@ -2429,6 +2465,26 @@ static void applyPreset(int n) {
         if (n == 38) { gCfg.exposure = 0.95f; gCfg.bloom = 0.025f; gCfg.highlights = -0.30f; gCfg.ao = 0.35f; gCfg.vignette = 0.12f; }
         return;
     }
+    if (n == 39 || (n >= 43 && n <= 46)) {   // bộ màu phim đậm
+        applyPreset(38);
+        gCfg.lookId = n == 39 ? 15 : 16 + (n - 43);
+        return;
+    }
+    if (n == 47 || n == 48) {   // DLSS 5 + màu phim đậm: 47 đầy đủ (nặng), 48 bản mượt
+        applyPreset(n == 47 ? 27 : 33);
+        // chỉ một lớp chỉnh màu là phim đậm, tắt các lớp màu khác để không chồng nhau
+        gCfg.agx = 0; gCfg.filmic = 0; gCfg.hdr = 0; gCfg.levels = 0; gCfg.density = 0;
+        gCfg.contrast = 1.0f; gCfg.saturation = 1.0f; gCfg.vibrance = 0; gCfg.temperature = 0; gCfg.tealOrange = 0;
+        gCfg.skyColorSat = 0; gCfg.leafSat = 0; gCfg.redSat = 0; gCfg.weatherTint = 0; gCfg.dlssCinemaTone = 0;
+        gCfg.nightStars = 0; gCfg.rainbow = 0; gCfg.dashGlow = 0;
+        gCfg.lookId = 14; gCfg.lookAmt = 1.0f;
+        gCfg.exposure = 0.98f; gCfg.highlights = -0.26f;
+        // làm nét nhân vật: mặt, tóc, quần áo ở gần
+        gCfg.charDetail = n == 47 ? 1.0f : 0.80f; gCfg.lumaDetail = n == 47 ? 0.60f : 0.35f;
+        gCfg.texClarity = n == 47 ? 0.35f : 0.20f; gCfg.antiRing = 0.90f;
+        gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;   // perfmode=1 sẽ tắt gần hết các lớp DLSS 5
+        return;
+    }
     if (n == 33) { // DLSS 5 Natural Detail: tự nhiên, ưu tiên FPS ổn định
         // Giữ nền màu Photoreal trung tính, không cộng thêm LUT hoặc tăng bão hòa.
         applyPreset(26);
@@ -2736,7 +2792,7 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"skyboost"]) gCfg.skyBoost = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"sunglow"]) gCfg.sunGlow = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"agx"]) gCfg.agx = clampf(v, 0.0f, 1.0f);
-        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 15.0f);
+        else if ([k isEqualToString:@"look"]) gCfg.lookId = clampf(v, 0.0f, 19.0f);
         else if ([k isEqualToString:@"lookamt"]) gCfg.lookAmt = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"orton"]) gCfg.orton = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"glow"]) gCfg.underglow = clampf(v, 0.0f, 1.5f);
@@ -4096,29 +4152,13 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
-        {"Chân thực đậm Max", 43, 0x0b1220, 0x2563eb},
+        {"DLSS 5 Phim đậm", 47, 0x76b900, 0x111111}, {"DLSS 5 Đậm (mượt)", 48, 0x4d7c0f, 0x1c1917},
         {"Đời thực đậm", 38, 0x14532d, 0x1c1917},
-        {"Màu mới: Trong trẻo", 34, 0x38bdf8, 0x15803d}, {"Màu mới: Ấm áp", 35, 0xf59e0b, 0x9a3412},
-        {"Màu mới: Chiếu rạp", 36, 0x0e7490, 0xb45309}, {"Màu mới: Đêm sâu", 37, 0x1e3a8a, 0x020617},
-        {"DLSS 5 Natural Detail", 33, 0x76b900, 0x312e81},
-        {"DLSS 5 Real (PC)", 30, 0x7c3aed, 0x0f766e},
-        {"Ultra Sharp 4K", 29, 0x0ea5e9, 0x312e81},
-        {"DLSS 5 Neural", 27, 0x76b900, 0x0b3d2e},
-        {"Đời thực (Photoreal)", 26, 0x38bdf8, 0x3f6212},
-        {"Siêu nét", 25, 0x0ea5e9, 0x1e1b4b}, {"Đồ hoạ tối đa", 42, 0xf43f5e, 0x7c3aed},
-        {"Kiểu QuantV", 40, 0x0f766e, 0x831843}, {"Kiểu NVE", 41, 0xf59e0b, 0x2563eb},
-        {"Tự nhiên", 1, 0x3f7d5a, 0x1f3d34}, {"Điện ảnh", 2, 0x1f6f8b, 0xb5653a},
-        {"Sống động", 3, 0xd9468f, 0x6a3fd0}, {"Mưa lạnh", 4, 0x4a6a8a, 0x1c2a3e},
-        {"PC Real", 5, 0x8a7a5a, 0x3a3428}, {"Photoreal iOS", 6, 0x2f8f83, 0x1a3f5c},
-        {"PC Crisp", 7, 0x2563eb, 0x0f2460}, {"Giờ vàng", 8, 0xf59e0b, 0xb0392b},
-        {"Showroom", 9, 0x52525b, 0x0b0b12}, {"Mộng mơ", 10, 0xc084fc, 0xf0a6b8},
-        {"Cyberpunk", 11, 0xe11d74, 0x0891b2}, {"Đêm tự nhiên", 12, 0x1e3a5f, 0x080d18},
-        {"Mưa chân thực", 13, 0x647f98, 0x243746}, {"Trời âm u", 14, 0x94a3b8, 0x475569},
-        {"Documentary", 15, 0x64745f, 0x343b32}, {"Vivid tự nhiên", 16, 0x65a30d, 0x1e5260},
-        {"QuantV gốc", 17, 0x0f766e, 0x831843}, {"QV Hyper", 18, 0x7c3aed, 0x1e1033},
-        {"QV Ultra", 19, 0x4f46e5, 0x14123a}, {"QV Very High", 20, 0x0f766e, 0x0b2b2a},
-        {"QV High", 21, 0x15803d, 0x0c2a17}, {"QV Medium", 22, 0xb45309, 0x2c1606},
-        {"QV Low", 23, 0x64748b, 0x1e293b}, {"Siêu mượt", 24, 0x059669, 0x064e3b},
+        {"Đậm chân thực", 39, 0x6b7280, 0x1f2937},
+        {"Đậm trầm", 43, 0x3f4a3c, 0x111111},
+        {"Đậm lạnh", 44, 0x1e3a5f, 0x0b1020},
+        {"Đậm ấm", 45, 0x7c4a1e, 0x1c100a},
+        {"Phim rạp đậm", 46, 0x0e7490, 0x7c2d12},
     };
     CGFloat y = [self header:@"Bộ cài sẵn" y:0 in:home];
     int np = (int)(sizeof(pre) / sizeof(pre[0]));
@@ -4150,19 +4190,20 @@ static const uint32_t kHue[8][2] = {
     [self icon:@"Xoá phông điện ảnh" frame:CGRectMake(half + 6, y, half, 36) action:@selector(applyDOFNow:) in:home];
     y += 42;
     y = [self header:@"Màu phim" y:y in:home];
-    static const struct { const char *name; uint32_t a, b; } lk[] = {
-        {"Gốc", 0x475569, 0x334155}, {"Teal Orange", 0x0e7490, 0xea7a2f}, {"Kodak", 0xd97706, 0x7c4a1e},
-        {"Fuji", 0x10b981, 0x1e5f74}, {"Neon", 0xdb2777, 0x0ea5e9}, {"Hoài cổ", 0xb08968, 0x6b5b4d},
-        {"Đen trắng", 0xd4d4d8, 0x18181b}, {"Đêm xanh", 0x1d4ed8, 0x0b1026}, {"Nắng Cali", 0xfbbf24, 0xf97373}, {"Đêm mưa", 0x0f766e, 0x831843},
-        {"Trong trẻo", 0x38bdf8, 0x15803d}, {"Ấm áp", 0xf59e0b, 0x9a3412}, {"Phim chiếu rạp", 0x0e7490, 0xb45309}, {"Đêm sâu", 0x1e3a8a, 0x020617},
-        {"Đời thực đậm", 0x14532d, 0x1c1917},
+    static const struct { const char *name; int tag; uint32_t a, b; } lk[] = {
+        {"Gốc", 0, 0x475569, 0x334155}, {"Đời thực đậm", 14, 0x14532d, 0x1c1917},
+        {"Đậm chân thực", 15, 0x6b7280, 0x1f2937},
+        {"Đậm trầm", 16, 0x3f4a3c, 0x111111},
+        {"Đậm lạnh", 17, 0x1e3a5f, 0x0b1020},
+        {"Đậm ấm", 18, 0x7c4a1e, 0x1c100a},
+        {"Phim rạp đậm", 19, 0x0e7490, 0x7c2d12},
     };
     int nl = (int)(sizeof(lk) / sizeof(lk[0]));
     self.lookTiles = [NSMutableArray array];
     for (int i = 0; i < nl; i++) {
         UIButton *b = [self card:@(lk[i].name) frame:CGRectMake((i % 2) * (half + 6), y + (i / 2) * 44, half, 38)
                             from:lk[i].a to:lk[i].b action:@selector(look:) in:home];
-        b.tag = i;
+        b.tag = lk[i].tag;
         [self.lookTiles addObject:b];
     }
     ys[0] = y + ((nl + 1) / 2) * 44;
