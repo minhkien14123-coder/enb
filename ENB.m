@@ -1518,11 +1518,11 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float h = dot(dp, pedUp);
                 if (h > -1.15f && h < 1.05f) keepCarRain *= smoothstep(0.40f, 0.55f, length(dp - pedUp * h));
             }
-            // đèn xe và quầng đèn: nước trên đó nhìn như vết bẩn trắng, để đèn nguyên bản
+            // Nhận diện vùng đèn xe để xử lý khúc xạ ánh sáng riêng, không tắt hẳn nước
             float mxL = max(c.r, max(c.g, c.b));
             float satL = (mxL - min(c.r, min(c.g, c.b))) / max(mxL, 1e-3f);
-            float lampMask = smoothstep(0.62f, 0.85f, mxL) * smoothstep(0.55f, 0.80f, satL) + smoothstep(0.82f, 0.95f, luma(c));
-            keepCarRain *= 1.0f - saturate(lampMask);
+            float isLamp = saturate(smoothstep(0.62f, 0.85f, mxL) * smoothstep(0.55f, 0.80f, satL) + smoothstep(0.80f, 0.94f, luma(c)));
+            keepCarRain *= mix(1.0f, 0.72f, isLamp);
             if (keepCarRain > 0.001f) {
                 float4 carP = float4(P0, 1.0f);
                 float rainFlow = saturate(max(car.rain.z, smoothstep(0.0f, 0.5f, car.up.w)));   // tạnh mưa nước còn chảy chậm
@@ -1560,11 +1560,10 @@ float hudCalm(float2 uv) { return 0.0f; }
                             if (camInside) {                                     // góc nhìn trong xe: chỉ còn nước trên nắp capo
                                 if (!(rel.y > 0.48f && nL.z > 0.6f && rel.z < 0.45f)) break;
                             } else if (!twoWheel) {
-                                bool cabinY = rel.y > -0.50f && rel.y < 0.42f;
-                                bool roof = nL.z > 0.85f && rel.z > 0.45f;
-                                // Chỉ loại vùng lõi khoang lái; tránh ngưỡng rộng cắt nhầm kính cửa nghiêng.
-                                bool inner = abs(rel.x) < 0.40f && hi.z > 0.20f && rel.z > -0.45f && !roof;
-                                bool backFace = abs(nL.x) > 0.7f && nL.x * rel.x < 0.0f && abs(rel.x) > 0.25f;   // mặt quay vào trong xe
+                                bool cabinY = rel.y > -0.42f && rel.y < 0.32f;
+                                bool roof = nL.z > 0.80f && rel.z > 0.35f;
+                                bool inner = abs(rel.x) < 0.35f && hi.z > 0.38f && rel.z > -0.35f && !roof;
+                                bool backFace = abs(nL.x) > 0.82f && nL.x * rel.x < 0.0f && abs(rel.x) > 0.55f && rel.z < 0.05f;
                                 if (cabinY && (inner || backFace)) break;
                             }
                         }
@@ -1662,17 +1661,18 @@ float hudCalm(float2 uv) { return 0.0f; }
                         float dayMask = 1.0f - nk;
                         float3 skySpec = max(mip4 - 0.48f, float3(0.0f));
 
-                        // Màng nước Fresnel nhẹ: lớp sơn sẫm bóng khi mưa.
+                        // Màng nước Fresnel nhẹ: lớp sơn sẫm bóng khi mưa (không làm sẫm đèn xe).
                         float sheenNoise = vnoise(face * 6.0f + car.rain.x * 0.02f);
                         float wetSheen = (0.55f + 0.45f * smoothstep(0.42f, 0.82f, sheenNoise)) *
-                                         (0.05f + 0.16f * (1.0f - abs(dot(nS, normalize(-P0))))) * wetBody;
+                                         (0.05f + 0.16f * (1.0f - abs(dot(nS, normalize(-P0))))) * wetBody * (1.0f - isLamp);
                         c = mix(c, c * 0.92f + mip4 * 0.035f, wetSheen);
                         if (trail > 0.0f) {
-                            float2 uvW = uv + float2(across * 0.30f / max(-P0.z, 1.0f), 0.0f);
-                            if (abs(posCar(dep, uvW, aspect, p, car).z - P0.z) > 0.06f) uvW = uv;   // sát mép gương, viền xe: không kéo nền vào
+                            float2 uvW = uv + float2(across * (0.30f + 0.25f * isLamp) / max(-P0.z, 1.0f), 0.0f);
+                            if (abs(posCar(dep, uvW, aspect, p, car).z - P0.z) > 0.06f) uvW = uv;
                             float3 wetC = src.sample(smp, uvW, level(0.0f)).rgb;
-                            c = mix(c, wetC * 0.90f, trail * wetBody * 0.60f);
-                            c += (skySpec * 0.26f + 0.040f) * (edgeT * wetBody * dayMask);
+                            c = mix(c, wetC * mix(0.90f, 1.02f, isLamp), trail * wetBody * 0.60f);
+                            c += (skySpec * 0.26f + 0.040f) * (edgeT * wetBody * dayMask * (1.0f - isLamp));
+                            c += normalize(max(c, float3(0.01f))) * (0.14f * edgeT * wetBody * isLamp);
                         }
 
                         if (bead > 0.0f || edgeT > 0.0f) {
@@ -1700,9 +1700,9 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 float bottomShadow = smoothstep(0.72f - soft, 0.98f, dn) * smoothstep(0.15f, 0.85f, -nd.y);
                                 float caustic = smoothstep(0.30f - soft, 0.56f, dn) * (1.0f - smoothstep(0.70f, 0.90f + soft * 0.4f, dn)) *
                                                 smoothstep(0.20f, 0.85f, -nd.y);
-                                drop *= 1.0f - edgeDark * mix(0.34f, 0.26f, nk) * (0.65f + 0.35f * smoothstep(-0.6f, 0.7f, nd.y));
-                                drop *= 1.0f - bottomShadow * mix(0.30f, 0.20f, nk);
-                                float room = 1.0f - 0.85f * smoothstep(0.40f, 0.75f, luma(c));   // đèn xe, chỗ chói
+                                drop *= 1.0f - edgeDark * mix(0.34f, 0.26f, nk) * (0.65f + 0.35f * smoothstep(-0.6f, 0.7f, nd.y)) * (1.0f - 0.55f * isLamp);
+                                drop *= 1.0f - bottomShadow * mix(0.30f, 0.20f, nk) * (1.0f - 0.55f * isLamp);
+                                float room = mix(1.0f - 0.85f * smoothstep(0.40f, 0.75f, luma(c)), 0.35f, isLamp);
                                 drop += (c * 0.34f + skySpec * 0.26f + 0.045f) * (caustic * dayMask * room);
                                 drop += (c * 0.22f + lampColor * 0.60f * lampEnergy + 0.028f) * (caustic * nk * room);
                                 // mỗi giọt sáng một kiểu: đa số chỉ lờ mờ, vài giọt lóe mạnh (tránh đều tăm tắp như nhựa)
@@ -1712,7 +1712,14 @@ float hudCalm(float2 uv) { return 0.0f; }
                                       + (skySpec * 0.35f + 0.06f) * glint2 * dayMask
                                       + (skySpec * 0.32f + 0.045f) * rimL * dayMask;
                                 drop += room * float3(0.36f, 0.39f, 0.46f) * ((glint1 * (0.24f + 0.80f * spark) + 0.15f * glint2 + 0.07f * rimL) * nk);   // chấm sáng ánh trời đêm
-                                drop += room * lampColor * (glint1 * 2.6f * spark + glint2 * 0.25f + rimL * 0.22f) * nightLamp;
+                                drop += room * lampColor * (glint1 * 1.35f * spark + glint2 * 0.18f + rimL * 0.16f) * nightLamp * (1.0f - 0.6f * isLamp);
+                                // Hiệu ứng thấu kính bẻ cong ánh sáng đèn qua giọt nước trong suốt
+                                float3 lampLens = src.sample(smp, uv + float2(-nd.x, nd.y) * rpx * (1.4f + 2.4f * lensCurve) * px, level(0.0f)).rgb;
+                                float coreClip = smoothstep(0.85f, 0.98f, luma(c));
+                                float rimContrast = 1.0f - edgeDark * 0.22f * coreClip;
+                                float3 lampDrop = clamp(lampLens * rimContrast, float3(0.0f), float3(1.0f))
+                                                + normalize(max(lampLens, float3(0.01f))) * (caustic * 0.18f + glint1 * 0.08f);
+                                drop = mix(drop, lampDrop, isLamp * 0.85f);
                                 c = mix(c, drop, bead * wetBody * mix(0.80f, 1.0f, tw));
                             }
                         }
