@@ -57,6 +57,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #import <Metal/Metal.h>
+#include <simd/simd.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -101,10 +102,11 @@ typedef struct {
     float camProbe;    // chỉ CPU dùng: dò camera của game trong bộ đệm Metal, ghi ra log
     float renderScale; // chỉ CPU dùng: tỉ lệ độ phân giải xử lý
     float perfMode;    // chỉ CPU dùng: bỏ các lớp trùng lặp, tốn máy
+    float optimize;    // chỉ CPU dùng: 1 = tối ưu cho MỌI bộ màu (xử lý 66%, bỏ lớp nặng, làm nét lại trên ảnh gốc)
 } ENBParams;
 
 static ENBParams gCfg = {
-    .enable = 1, .renderScale = 0.66f, .perfMode = 1.0f, .carRain = 1.00f, .dropAmount = 1.00f, .dropSize = 0.60f, .dropSpeed = 0.90f, .wetRoad = 0.80f, .carLag = 0.0f, .carSync = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
+    .enable = 1, .renderScale = 0.66f, .perfMode = 1.0f, .optimize = 1.0f, .carRain = 1.00f, .dropAmount = 1.00f, .dropSize = 0.60f, .dropSpeed = 0.90f, .wetRoad = 0.80f, .carLag = 0.0f, .carSync = 1.0f, .underglow = 0.0f, .glowHue = 0.55f,
     // bộ màu dịu, hơi ấm: nét vừa, vùng tối không bị đặc
     .sharpen = 1.1f, .clarity = 0.1f, .fxaa = 0.3f, .grain = 0.0f, .aberration = 0.0f,
     .exposure = 1.02f, .adapt = 0.3f, .ao = 0.4f, .aoRadius = 0.7f, .bloom = 0.06f, .rays = 0.6f, .flare = 0.12f, .streak = 0.1f,
@@ -159,7 +161,7 @@ static NSString *shaderSource(void) {
     float rawDepth(depth2d<float, access::read> d, float2 uv, constant Params &p) {
         float wide = 1290.0f * p.vpW / p.vpH;
         float2 at = float2(uv.x * wide, uv.y * 1290.0f);
-        if (at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
+        if (p.mapL > -0.5f && at.y > 1006.0f && at.x > 172.0f && at.x < 800.0f) {
             // mặt đường là mặt phẳng nên depth thô biến đổi đều theo chiều dọc: kéo tiếp từ 2 điểm ngay trên ô
             float za = rawRead(d, float2(uv.x, 940.0f / 1290.0f), p);
             float zb = rawRead(d, float2(uv.x, 1000.0f / 1290.0f), p);
@@ -242,6 +244,7 @@ static NSString *shaderSource(void) {
 
 // Bảo vệ mini map khỏi các lớp hậu kỳ để không tạo khung chữ nhật quanh HUD.
 float mapFade(float2 uv, constant Params &p) {
+    if (p.mapL < -0.5f) return 0.0f;   // bản đồ đang ẩn: xử lý cả màn hình
     // Vung bao ve rong hon khung minimap that, co feather de tranh lo vien hinh chu nhat.
     // He toa do chuan 2796x1290; mo rong ca trai/phai/phia tren va lam mem 18px.
     float2 at = float2(uv.x * p.vpW / p.vpH, uv.y) * 1290.0f;
@@ -428,7 +431,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                           texture2d<float, access::sample> proc [[texture(1)]],
                           texture2d<float, access::sample> base [[texture(2)]],
                           texture2d<float, access::write>  dst  [[texture(3)]],
-                          constant float &letterbox [[buffer(0)]],
+                          constant float3 &info       [[buffer(0)]],
                           uint2 gid [[thread_position_in_grid]])
     {
         if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
@@ -437,11 +440,13 @@ float hudCalm(float2 uv) { return 0.0f; }
         float4 r = raw.read(gid);
         float2 at = float2(uv.x * size.x / size.y, uv.y) * 1290.0f;
         float2 outside = max(max(float2(250.0f, 1060.0f) - at, at - float2(575.0f, 1290.0f)), float2(0.0f));
-        float w = smoothstep(0.0f, 3.0f, length(outside));
+        float letterbox = info.x;
+        bool mapOff = info.y > 0.5f;
+        float w = mapOff ? 1.0f : smoothstep(0.0f, 3.0f, length(outside));
         float3 delta = proc.sample(smp, uv, level(0.0f)).rgb - base.sample(smp, uv, level(0.0f)).rgb;
         // Ô depth quanh mini map bị game ghi đè: không dùng kết quả tính trong ô, mượn phần chỉnh màu
         // của các điểm ngay ngoài mép trái / phải / trên để không còn lộ khung.
-        if (w > 0.0f && at.x > 172.0f && at.x < 800.0f && at.y > 1006.0f) {
+        if (!mapOff && w > 0.0f && at.x > 172.0f && at.x < 800.0f && at.y > 1006.0f) {
             float k = 1290.0f;
             float wide = k * size.x / size.y;
             float3 dL = float3(0.0f), dR = float3(0.0f), dT = float3(0.0f);
@@ -459,6 +464,18 @@ float hudCalm(float2 uv) { return 0.0f; }
             delta = (dL * wl + dR * wr + dT * wt) / (7.0f * (wl + wr + wt));
         }
         float3 c = saturate(r.rgb + delta * w);
+        if (info.z > 0.001f && w > 0.0f) {   // làm nét trên ảnh gốc đủ điểm ảnh: xử lý ENB ở độ phân giải thấp vẫn không mờ
+            uint2 hiP = uint2(dst.get_width() - 1u, dst.get_height() - 1u);
+            float3 a = raw.read(uint2(gid.x, max(gid.y, 1u) - 1u)).rgb;
+            float3 b = raw.read(min(gid + uint2(0u, 1u), hiP)).rgb;
+            float3 l = raw.read(uint2(max(gid.x, 1u) - 1u, gid.y)).rgb;
+            float3 e = raw.read(min(gid + uint2(1u, 0u), hiP)).rgb;
+            float3 mn = min(r.rgb, min(min(a, b), min(l, e)));
+            float3 mx = max(r.rgb, max(max(a, b), max(l, e)));
+            float3 d = (r.rgb - (a + b + l + e) * 0.25f) * info.z;
+            d *= 1.0f - smoothstep(0.25f, 0.60f, mx - mn);                 // cạnh đã gắt thì thôi, tránh viền trắng
+            c = saturate(c + clamp(d, mn - r.rgb - 0.02f, mx - r.rgb + 0.02f) * w);
+        }
         if (uv.y < letterbox || uv.y > 1.0f - letterbox) c = float3(0.0f);
         dst.write(float4(c, r.a), gid);
     }
@@ -2082,7 +2099,7 @@ float hudCalm(float2 uv) { return 0.0f; }
         }
         // ô mini map: chỉ đổi màu theo từng điểm ảnh. Làm nét / tương phản cục bộ ở đây tạo viền trắng quanh bản đồ.
         float2 mapAt = float2(uv.x * aspect, uv.y) * 1290.0f;
-        if (mapAt.x > 249.0f && mapAt.x < 577.0f && mapAt.y > 1057.0f) {
+        if (p.mapL > -0.5f && mapAt.x > 249.0f && mapAt.x < 577.0f && mapAt.y > 1057.0f) {
             c = saturate(base.rgb * p.exposure);
             if (p.lookId > 0.5f) c = mix(c, grade(saturate(c), int(p.lookId + 0.5f)), p.lookAmt);
         }
@@ -2158,6 +2175,7 @@ static char                        kDrawKey;
 static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1, gNight;
 static volatile float              gClockNight = 0.0f;
 static volatile BOOL               gClockOK = NO;
+static volatile BOOL               gMapHidden = NO, gSwitching = NO;
 
 static __thread __unsafe_unretained id tEnc;
 static __thread int      tSlot;
@@ -2237,6 +2255,17 @@ static void carScript(void) {
         CFTimeInterval now = CACurrentMediaTime();
         float dt = (float)(now - last); last = now; gShvAt = now;
 
+        // Bản đồ / HUD đang ẩn, hoặc đang chuyển nhân vật (camera bay trên trời): không chừa ô mini map.
+        if (shvInit && shvPush && shvCall) {
+            uint64_t *h = N0(0x157F93B036700462ULL);              // IS_RADAR_HIDDEN
+            BOOL hidden = h && (*h & 0xFF);
+            h = N0(0xA86478C6958735C5ULL);                        // IS_HUD_HIDDEN
+            hidden = hidden || (h && (*h & 0xFF));
+            h = N0(0xD9D2CFFF49FAB35FULL);                        // IS_PLAYER_SWITCH_IN_PROGRESS
+            gSwitching = h && (*h & 0xFF);
+            gMapHidden = hidden || gSwitching;
+        }
+
         // Đồng bộ LUT với đồng hồ GTA V qua ScriptHookV.
         if (shvInit && shvPush && shvCall) {
             uint64_t *hourOut = N0(0x25223CA6B4D20B7FULL);
@@ -2298,7 +2327,7 @@ static void carScript(void) {
             // lấy mọi xe game đang có, giữ 16 xe gần camera nhất trong tầm nhìn
             static int all[512];
             int total = ((wet > 0.001f && (gCfg.wetRoad > 0 || gCfg.carRain > 0)) || gCfg.underglow > 0 || gCfg.envRefl > 0 || gCfg.dryRoadRefl > 0
-                         || gCfg.underLift > 0 || gCfg.ao > 0 || gCfg.contact > 0) ? shvAllCars(all, 512) : 0;
+                         || gCfg.underLift > 0 || (gCfg.optimize < 0.5f && (gCfg.ao > 0 || gCfg.contact > 0))) ? shvAllCars(all, 512) : 0;
             int near[ENB_MAX_CARS]; float dist[ENB_MAX_CARS]; int count = 0;
             for (int k = 0; k < total && k < 512; k++) {
                 v = NV(0x3FEF770D40960D5AULL, (uint32_t)all[k], 1);
@@ -2482,7 +2511,15 @@ static void applyPreset(int n) {
         // làm nét nhân vật: mặt, tóc, quần áo ở gần
         gCfg.charDetail = n == 47 ? 1.0f : 0.80f; gCfg.lumaDetail = n == 47 ? 0.60f : 0.35f;
         gCfg.texClarity = n == 47 ? 0.35f : 0.20f; gCfg.antiRing = 0.90f;
-        gCfg.perfMode = 0.0f; gCfg.renderScale = 1.0f;   // perfmode=1 sẽ tắt gần hết các lớp DLSS 5
+        if (n == 47) { gCfg.perfMode = 0.0f; gCfg.renderScale = 0.75f; }
+        else { gCfg.perfMode = 1.0f; gCfg.renderScale = 0.66f; gCfg.sharpen = 1.10f; gCfg.cas = 0.60f; }   // mượt: nét được làm ở bước ghép
+        return;
+    }
+    if (n == 55) {   // Giống video: dùng kèm Video_ngay.cube / Video_dem.cube
+        applyPreset(48);
+        gCfg.lookId = 0; gCfg.lutAmt = 1.0f;          // màu do LUT quyết định, không chồng màu phim
+        gCfg.exposure = 1.0f; gCfg.highlights = -0.18f; gCfg.vignette = 0.10f; gCfg.bloom = 0.03f;
+        gCfg.sharpen = 1.30f; gCfg.cas = 0.75f;
         return;
     }
     if (n == 33) { // DLSS 5 Natural Detail: tự nhiên, ưu tiên FPS ổn định
@@ -2719,6 +2756,7 @@ static void applyText(NSString *t) {
         if (kv.count != 2) continue;
         NSString *k = [kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
         float v = kv[1].floatValue;
+        if ([k isEqualToString:@"optimize"]) gCfg.optimize = v > 0.5f ? 1.0f : 0.0f;
         if ([k isEqualToString:@"carrain"]) gCfg.carRain = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dropamount"]) gCfg.dropAmount = clampf(v, 0.1f, 1.0f);
         else if ([k isEqualToString:@"dropsize"]) gCfg.dropSize = 0.60f;   // khóa cứng cỡ hạt chuẩn
@@ -3270,6 +3308,13 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     if (!color || color.isFramebufferOnly || !(color.usage & MTLTextureUsageShaderWrite)) { gWorking = NO; return; }
 
     ENBParams p = gCfg;
+    // độ nét làm lại ở bước ghép, lấy theo cài đặt của bộ màu đang chọn
+    float hiSharp = clampf(0.35f * p.sharpen + 0.30f * p.cas, 0.0f, 0.9f);
+    if (p.optimize > 0.5f) {
+        p.perfMode = 1.0f;
+        p.renderScale = fminf(p.renderScale, 0.66f);
+        p.sharpen *= 0.4f; p.cas = 0;                  // khỏi làm nét hai lần
+    }
     if (p.perfMode > 0.5f) {   // bỏ các lớp làm nét / ánh sáng chồng nhau, giữ nguyên cài đặt đã lưu
         p.dlssGeoSharp = p.dlssSubTex = 0;
         p.dlssDirSharp = p.dlssTemporalSharp = p.lumaDetail = p.edgeCrisp = p.texClarity = p.charDetail = 0;
@@ -3320,6 +3365,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     float asp = (float)color.width / (float)color.height;
     float mapW = (p.mapR - p.mapL) * mapScale(asp);     // chỉ co giãn bề rộng, giữ nguyên mép trái
     p.mapR = p.mapL + mapW;
+    if (gMapHidden && CACurrentMediaTime() - gShvAt < 0.6) p.mapL = -1.0f;
+    if (gSwitching && CACurrentMediaTime() - gShvAt < 0.6) p.fog = p.air = p.heightFog = p.dof = p.autofocus = 0;   // nhìn từ trên cao: bỏ lớp mù, mờ
     p.time = (float)fmod(CACurrentMediaTime(), 3600.0);
     p.hasDepth = depth != nil;
     p.reversedZ = info.rev;
@@ -3426,8 +3473,8 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         [up setTexture:gOut atIndex:1];
         [up setTexture:gScratch atIndex:2];
         [up setTexture:color atIndex:3];
-        float box = p.letterbox;
-        [up setBytes:&box length:sizeof(box) atIndex:0];
+        simd_float3 info = { p.letterbox, p.mapL < -0.5f ? 1.0f : 0.0f, hiSharp };
+        [up setBytes:&info length:sizeof(info) atIndex:0];
         [up dispatchThreadgroups:MTLSizeMake((color.width + 7) / 8, (color.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
         [up endEncoding];
     }
@@ -3523,6 +3570,7 @@ static const MenuItem kItems[] = {
     ITEM("dlssgeosharp", "DLSS 5: khắc nét hình học", dlssGeoSharp, 0.0f, 1.5f, 0),
     ITEM("dlsssubtex", "DLSS 5: khôi phục vân siêu nhỏ", dlssSubTex, 0.0f, 1.5f, 0),
     ITEM("renderscale", "Độ phân giải xử lý (thấp = nhẹ)", renderScale, 0.5f, 1, 4),
+    ITEM("optimize", "Tối ưu máy (1 = bật)", optimize, 0, 1, 4),
     ITEM("perfmode", "Chế độ mượt (1 = bật)", perfMode, 0, 1, 4),
     ITEM("chardetail", "Nét chi tiết nhân vật", charDetail, 0, 1.5f, 0),
     ITEM("lumadetail", "Chi tiết sáng 3 tầng", lumaDetail, 0, 1.5f, 0),
@@ -4089,7 +4137,7 @@ static const uint32_t kHue[8][2] = {
         {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
         {2, "Hiệu ứng xe và ánh sáng", "carheadlightpool ssrtgi dashglow sodiumfix carfocus impactfx"},
         {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
-        {4, "Hiệu năng", "renderscale perfmode"},
+        {4, "Hiệu năng", "optimize renderscale perfmode"},
         {4, "Tầm nhiệt", "flirmode"},
         {3, "Độ nét", "sharpen cas smaaedge depthsharp sharpenplus clarity detail foveatedsharp chardetail lumadetail edgecrisp antiring texclarity"},
         {3, "Làm mịn", "fxaa deband"},
@@ -4152,6 +4200,7 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"Giống video (kèm LUT)", 55, 0x6b7a5a, 0x0d1412},
         {"DLSS 5 Phim đậm", 47, 0x76b900, 0x111111}, {"DLSS 5 Đậm (mượt)", 48, 0x4d7c0f, 0x1c1917},
         {"Đời thực đậm", 38, 0x14532d, 0x1c1917},
         {"Đậm chân thực", 50, 0x6b7280, 0x1f2937},
