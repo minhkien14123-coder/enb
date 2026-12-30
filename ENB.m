@@ -2559,11 +2559,44 @@ static void applyPreset(int n) {
         else { gCfg.perfMode = 1.0f; gCfg.renderScale = 0.66f; gCfg.sharpen = 1.10f; gCfg.cas = 0.60f; }   // mượt: nét được làm ở bước ghép
         return;
     }
-    if (n == 55) {   // Giống video: dùng kèm Video_ngay.cube / Video_dem.cube
-        applyPreset(48);
-        gCfg.lookId = 0; gCfg.lutAmt = 1.0f;          // màu do LUT quyết định, không chồng màu phim
-        gCfg.exposure = 1.0f; gCfg.highlights = -0.18f; gCfg.vignette = 0.10f; gCfg.bloom = 0.03f;
-        gCfg.sharpen = 1.30f; gCfg.cas = 0.75f;
+    if (n == 55) {   // Giống video (Nét 4K Nhân vật/Cảnh/Đường + Đỡ lag)
+        applyPreset(6);
+
+        // 1. Giữ trọn màu sắc từ file LUT
+        gCfg.lookId = 0;
+        gCfg.lutAmt = 1.0f;
+        gCfg.exposure = 1.0f;
+        gCfg.highlights = -0.18f;
+        gCfg.vignette = 0.08f;
+        gCfg.bloom = 0.03f;
+
+        // 2. Tối ưu GPU: Chạy 78% độ phân giải nhưng MỞ KHÓA toàn bộ bộ lọc nét 4K
+        gCfg.perfMode = 0.0f;
+        gCfg.renderScale = 0.78f;
+
+        // 3. Tắt sạch các hiệu ứng ánh sáng/dò tia gây lag & nóng máy
+        gCfg.ao = 0.0f; gCfg.gi = 0.0f; gCfg.ssrtgi = 0.0f; gCfg.dlssGI = 0.0f;
+        gCfg.contact = 0.0f; gCfg.rays = 0.0f; gCfg.envRefl = 0.0f; gCfg.dryRoadRefl = 0.0f;
+        gCfg.dlssTemporal = 0.0f; gCfg.dlssOpticalFlow = 0.0f; gCfg.dlssRayRecon = 0.0f;
+        gCfg.dlssPBR = 0.0f; gCfg.dlssColorBleed = 0.0f; gCfg.dlssMaterial = 0.0f;
+        gCfg.dlssMicroShadow = 0.0f; gCfg.foliageSSS = 0.0f; gCfg.deband = 0.0f;
+
+        // 4. Bộ combo nét 4K (Nhân vật + Cảnh + Đường)
+        gCfg.charDetail = 0.95f;
+        gCfg.dlssSkin = 0.35f;
+        gCfg.sharpenPlus = 0.75f;
+        gCfg.dlssSubTex = 0.60f;
+        gCfg.depthSharp = 0.75f;
+        gCfg.lumaDetail = 0.50f;
+        gCfg.sharpen = 1.25f;
+        gCfg.cas = 0.80f;
+
+        // 5. Khử răng cưa & Chống viền trắng (Halo)
+        gCfg.fxaa = 0.10f;
+        gCfg.smaaEdge = 0.85f;
+        gCfg.dlssEdge = 0.80f;
+        gCfg.dlssFirefly = 0.75f;
+        gCfg.antiRing = 0.92f;
         return;
     }
     if (n == 33) { // DLSS 5 Natural Detail: tự nhiên, ưu tiên FPS ổn định
