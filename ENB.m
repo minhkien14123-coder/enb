@@ -1625,6 +1625,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                         }
 
                         // Hạt đọng đứng yên, khô dần rồi có giọt mới; chỉ các giọt trong rãnh mới trôi.
+                        float dayK = 1.0f - smoothstep(0.15f, 0.70f, p.night);   // 1 = ban ngày, 0 = ban đêm
                         for (int layer = 0; layer < 3; ++layer) {
                             float scale = layer == 0 ? 16.0f : (layer == 1 ? 31.0f : 56.0f);
                             float2 cell = face * scale + float(layer) * 17.3f;
@@ -1643,6 +1644,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                             float clump = vnoise(face * (layer == 0 ? 4.5f : (layer == 1 ? 8.0f : 14.0f)) + float(layer) * 9.0f);
                             float density = (layer == 0 ? 0.52f : (layer == 1 ? 0.86f : 0.85f)) * amount *
                                             (0.25f + 1.60f * clump) * mix(1.0f, roofWind, layer == 0 ? 1.0f : 0.55f);
+                            density *= mix(1.0f, layer == 0 ? 0.80f : (layer == 1 ? 0.40f : 0.12f), dayK);   // ban ngày bớt hạt li ti
                             if (hash21(key + float2(19.7f, 8.1f)) > density) continue;
                             float rm = size * (layer == 0 ? 0.033f : (layer == 1 ? 0.020f : 0.012f));
                             rm *= mix(0.45f, 1.10f, hash21(key + 57.2f)) * farK * (topFace ? 0.80f : 1.0f);
@@ -1701,6 +1703,9 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 float bottomShadow = smoothstep(0.72f - soft, 0.98f, dn) * smoothstep(0.15f, 0.85f, -nd.y);
                                 float caustic = smoothstep(0.30f - soft, 0.56f, dn) * (1.0f - smoothstep(0.70f, 0.90f + soft * 0.4f, dn)) *
                                                 smoothstep(0.20f, 0.85f, -nd.y);
+                                float paleDay = dayMask * smoothstep(0.30f, 0.70f, luma(c));   // sơn sáng ban ngày: viền bớt đen
+                                edgeDark *= 1.0f - 0.75f * paleDay;
+                                bottomShadow *= 1.0f - 0.65f * paleDay;
                                 drop *= 1.0f - edgeDark * mix(0.34f, 0.26f, nk) * (0.65f + 0.35f * smoothstep(-0.6f, 0.7f, nd.y)) * (1.0f - 0.55f * isLamp);
                                 drop *= 1.0f - bottomShadow * mix(0.30f, 0.20f, nk) * (1.0f - 0.55f * isLamp);
                                 float room = mix(1.0f - 0.85f * smoothstep(0.40f, 0.75f, luma(c)), 0.35f, isLamp);
@@ -1722,7 +1727,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                                 float3 lampHighlight = float3(1.0f) * (glint1 * 0.45f + rimL * 0.20f) + normalize(max(c, float3(0.01f))) * (caustic * 0.35f);
                                 float3 lampDrop = clamp(lampCore * rim3D + lampHighlight, float3(0.0f), float3(1.05f));
                                 drop = mix(drop, lampDrop, isLamp * 0.95f);
-                                c = mix(c, drop, bead * wetBody * mix(0.80f, 1.0f, tw));
+                                c = mix(c, drop, bead * wetBody * mix(0.80f, 1.0f, tw) * mix(1.0f, 0.70f, dayMask));
                             }
                         }
                         if (car.info.y > 0.5f) c = mix(c, float3(0.1f, 1.0f, 0.2f), 0.45f);
