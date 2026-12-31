@@ -1,3 +1,4 @@
+// ENB.m v56 PC Ultra Realism: SSR phản chiếu thân xe, bóng mặt trời SSDS, tán xạ khí quyển; bỏ hoàn toàn trình chỉnh cài đặt đồ hoạ game.
 // ENB.m v55: nước mưa không còn bám vào trong khoang xe.
 // ENB.m v54: xử lý ở độ phân giải thấp hơn rồi ghép lại (nhẹ máy), giọt mưa bám xe làm lại, khung mini map sát bản đồ, menu nhiều màu.
 // ENB.m v53 Ultimate Master Edition: 13 hiệu ứng shader Metal, tìm kiếm menu, chia sẻ/copy cấu hình.
@@ -97,6 +98,7 @@ typedef struct {
     float rsCurves, rsLift, rsGain, rsDpx, rsSepia, rsMono, rsPoster, rsCrt;
     float dlssGeoSharp, dlssSubTex;
     float depthSharp, sharpenPlus, smaaEdge;
+    float sunShadow, aerialDepth;
     float nearZ, farZ, tanHalfFovY, vpW, vpH, sunX, sunY, sunK, autoExp;
     uint32_t reversedZ, hasDepth, historyOK;   // historyOK: khung trước còn dùng được
     float carSync;     // chỉ CPU dùng: bù lệch vị trí xe so với camera, tính bằng số khung
@@ -147,6 +149,7 @@ static NSString *shaderSource(void) {
         float rsCurves; float rsLift; float rsGain; float rsDpx; float rsSepia; float rsMono; float rsPoster; float rsCrt;
         float dlssGeoSharp; float dlssSubTex;
         float depthSharp; float sharpenPlus; float smaaEdge;
+        float sunShadow; float aerialDepth;
         float nearZ; float farZ; float tanHalfFovY; float vpW; float vpH; float sunX; float sunY; float sunK; float autoExp;
         uint reversedZ; uint hasDepth; uint historyOK;
     };
@@ -836,7 +839,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             float3 edgeDetailDS = m0 - alongDS;
             float edgeGateDS = smoothstep(0.025f, 0.11f, edgeR) * (1.0f - smoothstep(0.20f, 0.42f, edgeR));
             float amountDS = p.dlssDirSharp * edgeGateDS * (1.0f - calm);
-            det += clamp(edgeDetailDS * (0.34f * amountDS), float3(-0.045f), float3(0.045f));
+            det += clamp(edgeDetailDS * (0.48f * amountDS), float3(-0.045f), float3(0.045f));
         }
         float3 room = (hi - lo) * (0.12f + 0.40f * push) + 0.006f + 0.015f * push;
         det *= 1.0f - 0.9f * p.fxaa * smoothstep(0.08f, 0.22f, edgeR);
@@ -882,14 +885,14 @@ float hudCalm(float2 uv) { return 0.0f; }
         // Chỉ xử lý depth hợp lệ, loại trừ bầu trời, hạt đơn lẻ và vùng HUD.
         if (p.depthSharp > 0.001f && depthOK && !sky0 && (1.0f - calm) > 0.001f) {
             float distM = linDepth(z0, p);
-            float depthMask = 1.0f - smoothstep(35.0f, 75.0f, distM);
+            float depthMask = 1.0f - smoothstep(45.0f, 95.0f, distM);
             float avgCross = 0.25f * (l0 + l1 + l2 + l3);
             float detailDepth = lm0 - avgCross;
             float detailGate = smoothstep(0.0025f, 0.014f, abs(detailDepth))
                              * (1.0f - smoothstep(0.075f, 0.18f, abs(detailDepth)));
             float depthAmount = p.depthSharp * depthMask * (1.0f - speck)
                               * (1.0f - calm) * detailGate;
-            float depthDelta = clamp(detailDepth * depthAmount * 0.62f, -0.035f, 0.035f);
+            float depthDelta = clamp(detailDepth * depthAmount * 0.95f, -0.055f, 0.055f);
             c += float3(depthDelta);
         }
 
@@ -954,7 +957,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             float g35 = smoothstep(0.0045f,0.024f,abs(h35)) * (1.0f-smoothstep(0.085f,0.23f,abs(h35)));
             float microTex = 0.62f*h15*g15 + 0.38f*h35*g35;
             float speckBlock = 1.0f-smoothstep(0.015f,0.07f,alone);
-            c += float3(clamp(microTex * p.dlssSubTex * sharpKeep * speckBlock * 0.72f, -0.042f, 0.042f));
+            c += float3(clamp(microTex * p.dlssSubTex * sharpKeep * speckBlock * 1.05f, -0.060f, 0.060f));
         }
         // Sharpen+ 8 hướng: 4 điểm chữ thập trọng số 2 và 4 góc trọng số 1.
         // Loại trừ bầu trời, da, HUD và nhiễu đơn lẻ; chỉ cộng chi tiết luminance.
@@ -963,62 +966,49 @@ float hudCalm(float2 uv) { return 0.0f; }
             float avg8 = (2.0f * (l0 + l1 + l2 + l3) + lnw + lne + lsw + lse) / 12.0f;
             float highFreq = lm0 - avg8;
             float hfGate = smoothstep(0.0025f, 0.016f, abs(highFreq))
-                         * (1.0f - smoothstep(0.075f, 0.19f, abs(highFreq)));
+                         * (1.0f - smoothstep(0.11f, 0.25f, abs(highFreq)));
             float amount8 = p.sharpenPlus * sharpKeep * (1.0f - speck) * hfGate;
             c += float3(clamp(highFreq * amount8 * 0.72f, -0.045f, 0.045f));
         }
-        // Clamp luma after all existing sharpening and the new detail passes.
-        if (p.antiRing > 0.001f) {
-            float lowY = min(min(l0,l1), min(l2,l3));
-            float highY = max(max(l0,l1), max(l2,l3));
-            float cy = luma(c), bounded = clamp(cy, min(lowY,lm0), max(highY,lm0));
-            c += float3((bounded - cy) * p.antiRing * (1.0f - calm));
-        }
-        // Character detail: tach tan so tren luminance, khong lam mo truc tiep RGB.
-        // Mask mau da + lan can gan da chi la heuristic; khong co object ID.
+        // Character detail: khắc nét vi tiết nhân vật độc lập với nhận diện màu da.
+        // Làm nét trang phục/giáp/mặt nạ trực tiếp; maskSkin chỉ điều khiển lớp làm mịn da.
         if (!sky0 && depthOK && (p.dlssSkin > 0.001f || p.charDetail > 0.001f)) {
             float zc = linDepth(z0, p);
-            float nearChar = 1.0f - smoothstep(16.0f, 20.0f, zc);
-            float maskSkin = sharpSkin;
+            float nearChar = 1.0f - smoothstep(20.0f, 32.0f, zc);
+
+            // Character/clothing detail: không phụ thuộc màu da, phù hợp trang phục kín và mặt nạ.
+            if (p.charDetail > 0.001f && nearChar > 0.001f) {
+                float2 o = px * 1.8f;
+                float low = 0.25f * (luma(src.sample(smp,uv+float2(o.x,0),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv-float2(o.x,0),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv+float2(0,o.y),level(0.0f)).rgb)
+                         + luma(src.sample(smp,uv-float2(0,o.y),level(0.0f)).rgb));
+                float d = lm0 - low;
+                float gate = smoothstep(0.0025f, 0.014f, abs(d))
+                           * (1.0f - smoothstep(0.09f, 0.22f, abs(d)));
+                float detailChar = clamp(d * gate * p.charDetail * nearChar * (1.0f - speck) * 1.15f, -0.055f, 0.055f);
+                c += float3(detailChar);
+            }
+
+            // Nhận diện màu da chỉ được dùng cho làm mịn/ánh sáng da, không khóa nét trang phục.
             float sy = dot(m0, float3(0.299f, 0.587f, 0.114f));
             float cb = (m0.b - sy) * 0.564f + 0.5f;
             float cr = (m0.r - sy) * 0.713f + 0.5f;
-            maskSkin = smoothstep(0.30f, 0.35f, cb) * (1.0f - smoothstep(0.47f, 0.50f, cb))
-                     * smoothstep(0.525f, 0.55f, cr) * (1.0f - smoothstep(0.64f, 0.69f, cr))
-                     * smoothstep(0.10f, 0.22f, sy) * smoothstep(0.0f, 0.04f, m0.r - m0.g);
-            float cloth = 0.0f;
-            // Tim mau da lan can, chi lan sang pixel cung do sau (goi y trang phuc).
-            if (nearChar > 0.001f && p.charDetail > 0.001f) {
-                for (int j = 0; j < 4; ++j) {
-                    float2 off = j == 0 ? float2(12.0f,0.0f) : j == 1 ? float2(-12.0f,0.0f) : j == 2 ? float2(0.0f,12.0f) : float2(0.0f,-12.0f);
-                    float2 u = clamp(uv + off * px, float2(0.0f), float2(1.0f));
-                    float3 v = src.sample(smp, u, level(0.0f)).rgb;
-                    float y = dot(v, float3(0.299f, 0.587f, 0.114f));
-                    float bc = (v.b-y)*0.564f+0.5f, rc = (v.r-y)*0.713f+0.5f;
-                    float m = smoothstep(0.30f,0.35f,bc)*(1.0f-smoothstep(0.47f,0.50f,bc))
-                            * smoothstep(0.525f,0.55f,rc)*(1.0f-smoothstep(0.64f,0.69f,rc))
-                            * smoothstep(0.10f,0.22f,y)*smoothstep(0.0f,0.04f,v.r-v.g);
-                    float zn = linDepth(rawDepth(dep, u, p), p);
-                    cloth = max(cloth, m * (1.0f-smoothstep(0.04f,0.12f,abs(zn-zc)/max(zc,0.1f))));
-                }
-            }
-            float region = nearChar * max(maskSkin, cloth * 0.75f) * (1.0f-calm);
-            if (region > 0.001f) {
+            float maskSkin = smoothstep(0.30f, 0.35f, cb) * (1.0f - smoothstep(0.47f, 0.50f, cb))
+                           * smoothstep(0.525f, 0.55f, cr) * (1.0f - smoothstep(0.64f, 0.69f, cr))
+                           * smoothstep(0.10f, 0.22f, sy) * smoothstep(0.0f, 0.04f, m0.r - m0.g);
+
+            if (p.dlssSkin > 0.001f && nearChar > 0.001f && maskSkin > 0.001f) {
                 float2 o = px * 2.5f;
                 float low = 0.25f * (luma(src.sample(smp,uv+float2(o.x,0),level(0.0f)).rgb)
                          + luma(src.sample(smp,uv-float2(o.x,0),level(0.0f)).rgb)
                          + luma(src.sample(smp,uv+float2(0,o.y),level(0.0f)).rgb)
                          + luma(src.sample(smp,uv-float2(0,o.y),level(0.0f)).rgb));
-                float d = lm0-low;
-                float gate = smoothstep(0.004f,0.018f,abs(d))*(1.0f-smoothstep(0.07f,0.18f,abs(d)));
-                float detailChar = clamp(d*gate*p.charDetail*region*(1.0f-speck)*0.85f,-0.035f,0.035f);
-                c += float3(detailChar);
-                // Chi lam diu mau/anh sang nen; giu lai bien va chi tiet trung tan.
                 float3 lowColor = src.sample(smp,uv,level(1.3f)).rgb;
-                float skinAmt = nearChar*maskSkin*p.dlssSkin*(1.0f-calm);
+                float skinAmt = nearChar * maskSkin * p.dlssSkin * (1.0f-calm);
                 float flat = 1.0f-smoothstep(0.025f,0.10f,edgeR);
                 c += (lowColor-m0)*(0.12f*skinAmt*flat*(1.0f-speck));
-                // Am nhe o midtone va glint gioi han o highlight; khong tao mat/moi gia.
+                // Am nhe o midtone va glint gioi han o highlight; chi ap dung tren vung da.
                 float y = saturate(lm0);
                 float warm = skinAmt*smoothstep(0.10f,0.30f,y)*(1.0f-smoothstep(0.55f,0.85f,y));
                 c += float3(0.012f,0.004f,0.001f)*warm;
@@ -1027,7 +1017,20 @@ float hudCalm(float2 uv) { return 0.0f; }
             }
         }
 
-        // DLSS 5 (2): phân 4 nhóm vật liệu theo màu + vân (nhựa đường còn được nhận thêm theo pháp tuyến ở dưới)
+                // Chroma-Safe Micro-Contrast: phục hồi sắc độ gốc theo luminance sau toàn bộ lớp làm nét.
+        // Giữ hue/chroma của màu sơn và trang phục rực; chỉ giữ lại thay đổi độ sáng do detail.
+        {
+            float3 chromaSafe = base.rgb * (luma(c) / max(lmRaw, 1e-4f));
+            c = mix(c, chromaSafe, 0.65f);
+        }
+        // Clamp luma after all existing sharpening and the new detail passes.
+        if (p.antiRing > 0.001f) {
+            float lowY = min(min(l0,l1), min(l2,l3));
+            float highY = max(max(l0,l1), max(l2,l3));
+            float cy = luma(c), bounded = clamp(cy, min(lowY, lm0) - 0.022f, max(highY, lm0) + 0.022f);
+            c += float3((bounded - cy) * p.antiRing * (1.0f - calm));
+        }
+// DLSS 5 (2): phân 4 nhóm vật liệu theo màu + vân (nhựa đường còn được nhận thêm theo pháp tuyến ở dưới)
         float matGloss = 0.0f, matStone = 0.0f, matLeaf = 0.0f;
         float matLocal = lm0;
         if ((p.dlssMaterial > 0.001f || (p.dlssMicroShadow * (1.0f - calm)) > 0.001f) && depthOK && !sky0) {
@@ -1080,6 +1083,16 @@ float hudCalm(float2 uv) { return 0.0f; }
             if (p.air > 0.0f && !isSky(z, p)) {
                 float a = smoothstep(40.0f, 450.0f, linDepth(z, p)) * p.air;
                 c = mix(c, c * float3(0.84f, 0.90f, 0.98f) + float3(0.06f, 0.09f, 0.14f) * (1.0f - 0.8f * p.night), a);
+            }
+            // Tán xạ khí quyển theo chiều sâu thực, có quầng ấm quanh hướng mặt trời.
+            if (p.aerialDepth > 0.001f && !isSky(z, p)) {
+                float distM = linDepth(z, p);
+                float scatter = (1.0f - exp(-max(distM - 18.0f, 0.0f) / 220.0f)) * p.aerialDepth;
+                float3 skyC = src.sample(smp, float2(uv.x, 0.075f), level(max(6.0f + bias, 1.0f))).rgb;
+                float toSunGlow = exp(-length((uv - float2(p.sunX, p.sunY)) * float2(aspect, 1.0f)) * 2.6f) * p.sunK * (1.0f - p.night);
+                float3 airCol = mix(skyC, float3(0.76f, 0.85f, 0.96f), 0.22f * (1.0f - p.night));
+                airCol += float3(0.22f, 0.13f, 0.04f) * toSunGlow;
+                c = mix(c, airCol, saturate(scatter * 0.75f));
             }
             // DLSS Real: chiều sâu khí quyển screen-space, chỉ làm mềm hậu cảnh.
             if (p.dlssDepthLight > 0.001f && !isSky(z, p)) {
@@ -1159,6 +1172,35 @@ float hudCalm(float2 uv) { return 0.0f; }
                 }
                 if (shade > 0.0f && car.cam.x > 0.01f) shade *= 1.0f - underCar(P0, car);
                 c *= 1.0f - 0.55f * p.contact * shade * (1.0f - p.night) * (1.0f - smoothstep(30.0f, 60.0f, L));
+            }
+            // Bóng đổ hướng mặt trời (SSDS): dò depth theo hướng nắng, làm mềm bằng Bayer.
+            if (p.sunShadow > 0.001f && depthOK && !sky0 && L < 75.0f && p.night < 0.85f) {
+                float2 toSun = p.sunK > 0.01f ? float2(p.sunX, p.sunY) - uv : float2(0.15f, -1.0f);
+                float2 stepUV = normalize(toSun + float2(0.0f, -1e-4f)) * float2(1.0f / aspect, 1.0f) * 0.0065f;
+                float2 sideUV = float2(-stepUV.y * aspect, stepUV.x / aspect);
+                float jitter = (bayer4(gid) - 0.5f) * 0.65f;
+                float dirShade = 0.0f;
+                for (int i = 0; i < 12; ++i) {
+                    float2 rayUV = uv + stepUV * (float(i) + 0.5f + jitter);
+                    float lateralShade = 0.0f;
+                    for (int j = -1; j <= 1; ++j) {
+                        float2 at = rayUV + sideUV * (float(j) * 0.0015f);
+                        if (at.x <= 0.0f || at.x >= 1.0f || at.y <= 0.0f || at.y >= 1.0f) continue;
+                        if (!depthSampleValid(at, p)) continue;
+                        float diff = L - linDepth(rawDepth(dep, at, p), p);
+                        if (diff > 0.06f + L * 0.006f && diff < 1.8f) {
+                            float nearBlock = smoothstep(0.06f + L * 0.006f, 0.22f + L * 0.008f, diff);
+                            float softBlock = 1.0f - smoothstep(0.65f, 1.8f, diff);
+                            lateralShade += nearBlock * softBlock;
+                        }
+                    }
+                    lateralShade *= (1.0f / 3.0f);
+                    float stepWeight = 1.0f - float(i) / 12.0f;
+                    dirShade += lateralShade * stepWeight * 0.16f;
+                }
+                dirShade = saturate(dirShade);
+                if (shv) dirShade *= 1.0f - underCar(P0, car);
+                c *= 1.0f - 0.42f * p.sunShadow * dirShade * (1.0f - p.night) * (1.0f - smoothstep(45.0f, 75.0f, L));
             }
             // viền sáng: mép vật đứng trước nền xa được hắt sáng
             if (p.rim > 0.0f && L < 80.0f) {
@@ -1252,15 +1294,43 @@ float hudCalm(float2 uv) { return 0.0f; }
                 }
             }
             if (p.envRefl > 0.0f && L < 60.0f) {
-                float fres = pow(1.0f - saturate(dot(-rd, N)), 4.0f);
+                float fres = pow(1.0f - saturate(dot(-rd, N)), 3.5f);
                 float3 Rr = reflect(rd, N);
-                float upR = dot(Rr, upW);
-                if (fres > 0.01f && upR > -0.1f) {
-                    float onCar = (shv && onCarBody(Pw, car)) ? 1.0f : 0.2f;
-                    float2 eu = float2(saturate(0.5f + Rr.x * 0.45f + (uv.x - 0.5f) * 0.4f), clamp(0.2f - upR * 0.18f, 0.03f, 0.35f));
-                    float3 env = src.sample(smp, eu, level(max(3.0f + bias, 1.0f))).rgb;
-                    float w = p.envRefl * fres * onCar * smoothstep(-0.1f, 0.2f, upR) * (1.0f - 0.6f * p.night);
-                    c = mix(c, env, saturate(w * 0.75f));
+                bool carBodyReceiver = shv && onCarBody(Pw, car);
+                if (fres > 0.01f && carBodyReceiver) {
+                    float3 env = src.sample(smp, float2(uv.x, 0.12f), level(max(3.0f + bias, 1.0f))).rgb;
+                    float3 reflected = env;
+                    if (Rr.z < -0.02f) {
+                        float t = 0.12f;
+                        for (int ri = 0; ri < 12; ++ri) {
+                            float3 S = Pw + N * 0.04f + Rr * t;
+                            float denomX = max(-S.z * tanF * aspect, 1e-4f);
+                            float denomY = max(-S.z * tanF, 1e-4f);
+                            float2 su = float2(S.x / denomX, -S.y / denomY) * 0.5f + 0.5f;
+                            if (all(su > float2(0.02f)) && all(su < float2(0.98f)) &&
+                                !isSky(rawDepth(dep, su, p), p)) {
+                                float gap = -S.z + posCar(dep, su, aspect, p, car).z;
+                                if (gap >= 0.0f && gap <= 0.4f + t * 0.3f) {
+                                    float3 hitColor = src.sample(smp, su, level(max(1.2f + bias, 0.0f))).rgb;
+                                    float edge = min(min(su.x, 1.0f - su.x), min(su.y, 1.0f - su.y));
+                                    float edgeFade = smoothstep(0.02f, 0.12f, edge);
+                                    reflected = mix(env, hitColor, edgeFade);
+                                    break;
+                                }
+                            }
+                            t *= 1.28f;
+                        }
+                    }
+                    float w = p.envRefl * fres * (1.0f - 0.35f * p.night);
+                    c = mix(c, reflected, saturate(w * 0.72f));
+                } else if (fres > 0.01f) {
+                    float upR = dot(Rr, upW);
+                    if (upR > -0.1f) {
+                        float2 eu = float2(saturate(0.5f + Rr.x * 0.45f + (uv.x - 0.5f) * 0.4f), clamp(0.2f - upR * 0.18f, 0.03f, 0.35f));
+                        float3 env = src.sample(smp, eu, level(max(3.0f + bias, 1.0f))).rgb;
+                        float w = p.envRefl * fres * 0.2f * smoothstep(-0.1f, 0.2f, upR) * (1.0f - 0.6f * p.night);
+                        c = mix(c, env, saturate(w * 0.75f));
+                    }
                 }
             }
             // mặt phẳng ngửa lên (đường, vỉa hè) chắc chắn là nhóm nhựa / bê tông, không phải sơn bóng
@@ -2527,6 +2597,46 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n == 57) {   // Siêu Nét 4K (Full Detail): giữ màu/ánh sáng chân thực của preset 56
+        applyPreset(56);
+        gCfg.perfMode = 0.0f;
+        gCfg.renderScale = 1.0f;
+        gCfg.charDetail = 1.20f;
+        gCfg.dlssSkin = 0.35f;
+        gCfg.cas = 0.92f;
+        gCfg.dlssDirSharp = 0.90f;
+        gCfg.dlssGeoSharp = 0.80f;
+        gCfg.sharpenPlus = 0.90f;
+        gCfg.dlssSubTex = 0.85f;
+        gCfg.depthSharp = 0.95f;
+        gCfg.detail = 0.65f;
+        gCfg.texClarity = 0.40f;
+        gCfg.lumaDetail = 0.60f;
+        gCfg.sharpen = 1.30f;
+        gCfg.fxaa = 0.06f;
+        gCfg.smaaEdge = 0.88f;
+        gCfg.dlssEdge = 0.85f;
+        gCfg.dlssFirefly = 0.80f;
+        gCfg.antiRing = 0.85f;
+        return;
+    }
+    if (n == 56) {   // PC Ultra Realism (Full): kế thừa DLSS 5 Real, bổ sung phản chiếu và khí quyển
+        applyPreset(30);
+        gCfg.envRefl = 0.82f;
+        gCfg.sunShadow = 0.90f;
+        gCfg.aerialDepth = 0.50f;
+        gCfg.ao = 0.55f;
+        gCfg.gi = 0.24f;
+        gCfg.contact = 0.65f;
+        gCfg.foliageSSS = 0.85f;
+        gCfg.skyAmb = 0.38f;
+        gCfg.cas = 0.78f;
+        gCfg.sharpenPlus = 0.65f;
+        gCfg.charDetail = 0.88f;
+        gCfg.agx = 0.45f;
+        gCfg.localTone = 0.28f;
+        return;
+    }
     if (n >= 34 && n <= 38) {   // Màu mới: nền nhẹ của preset 33, TẮT các lớp chỉnh màu chồng nhau, chỉ dùng một bộ màu
         applyPreset(33);
         gCfg.agx = 0; gCfg.filmic = 0; gCfg.hdr = 0; gCfg.localTone = 0; gCfg.levels = 0;
@@ -2957,6 +3067,8 @@ static void applyText(NSString *t) {
         else if ([k isEqualToString:@"air"]) gCfg.air = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"star"]) gCfg.star = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"gloss"]) gCfg.gloss = clampf(v, 0.0f, 1.0f);
+        else if ([k isEqualToString:@"sunshadow"]) gCfg.sunShadow = clampf(v, 0.0f, 1.5f);
+        else if ([k isEqualToString:@"aerialdepth"]) gCfg.aerialDepth = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"golden"]) gCfg.golden = clampf(v, 0.0f, 1.0f);
         else if ([k isEqualToString:@"mapleft"]) { gCfg.mapL = v; gMapUserX = YES; }
         else if ([k isEqualToString:@"mapright"]) { gCfg.mapR = v; gMapUserX = YES; }
@@ -3396,6 +3508,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
         p.ao = p.dryRoadRefl = p.envRefl = p.roadSparkle = p.rays = p.foliageSSS = p.localTone = 0;
         p.dlssGI = p.dlssMaterial = p.dlssTemporal = p.dlssSuperRes = p.dlssFirefly = p.deband = 0;
         p.waterDepthTint = 0;   // đổi màu theo ngưỡng sáng: sóng biển làm nó bật/tắt liên tục
+        p.sunShadow = p.aerialDepth = 0;
     }
     // ống kính cong dời điểm ảnh nên không ghép kiểu này được: chạy đủ độ phân giải
     float scale = (gDownPSO && gApplyPSO && p.lensDistort == 0.0f) ? clampf(p.renderScale, 0.5f, 1.0f) : 1.0f;
@@ -3720,6 +3833,8 @@ static const MenuItem kItems[] = {
     ITEM("heightfogtop", "Sương: độ cao", heightFogTop, -10, 30, 3),
     ITEM("foliagesss", "Nắng xuyên lá", foliageSSS, 0, 1.5f, 2),
     ITEM("envrefl", "Sơn xe phản chiếu", envRefl, 0, 1, 2),
+    ITEM("sunshadow", "Bóng đổ mặt trời (SSDS)", sunShadow, 0.0f, 1.5f, 2),
+    ITEM("aerialdepth", "Khí quyển chiều sâu", aerialDepth, 0.0f, 1.5f, 2),
     ITEM("nighttrails", "Vệt đèn đêm", nightTrails, 0, 1.5f, 3),
     ITEM("roadsparkle", "Lấp lánh mặt đường", roadSparkle, 0, 1, 3),
     ITEM("lensdistort", "Ống kính góc rộng", lensDistort, -0.2f, 0.2f, 3),
@@ -3895,7 +4010,6 @@ static NSString *convertFX(NSString *text, int *count) {
 @property (nonatomic, strong) CAGradientLayer *back;
 @property (nonatomic, strong) UILabel *ramLabel;
 @property (nonatomic, strong) UISwitch *swENB;
-@property (nonatomic, strong) NSMutableArray<UILabel *> *gameValues;
 @end
 
 // lớp này (hoặc con cháu của nó) có phải là chỗ game vẽ hình không
@@ -3938,127 +4052,7 @@ static NSString *ramText(void) {
     return [NSString stringWithFormat:@"%@\nGame đang dùng: %.2f GB\nGame còn dùng thêm được: %@", sys, used / GB, more];
 }
 
-// ----- cài đặt đồ hoạ của game (settings.xml) -----
-static const struct { const char *tag, *title; float lo, hi, step; } kGame[] = {
-    {"TextureQuality", "Vân bề mặt", 0, 2, 1}, {"ShaderQuality", "Đổ màu", 0, 2, 1},
-    {"ShadowQuality", "Bóng", 0, 3, 1}, {"Shadow_SoftShadows", "Bóng mềm", 0, 5, 1},
-    {"ReflectionQuality", "Phản chiếu", 0, 3, 1}, {"ReflectionMSAA", "Khử răng cưa p.chiếu", 0, 4, 1},
-    {"WaterQuality", "Nước", 0, 2, 1}, {"ParticleQuality", "Hạt, khói", 0, 3, 1},
-    {"GrassQuality", "Cỏ", 0, 3, 1}, {"SSAO", "Bóng khe (AO)", 0, 2, 1},
-    {"PostFX", "Hậu kỳ", 0, 3, 1}, {"MotionBlurStrength", "Mờ chuyển động", 0, 1, 0.1f},
-    {"DoF", "Xoá phông (0/1)", 0, 1, 1}, {"AnisotropicFiltering", "Lọc bất đẳng hướng", 0, 16, 2},
-    {"Tessellation", "Chia lưới bề mặt", 0, 3, 1},
-    {"LodScale", "Tầm nhìn (1 = Full)", 0, 1, 0.1f},
-};
-#define GAME_N ((int)(sizeof(kGame) / sizeof(kGame[0])))
-
-// tên mức theo thứ tự số 0, 1, 2…; ô trống là số app không dùng
-static NSString *gameName(int i, NSString *raw) {
-    static NSDictionary *map;
-    if (!map) map = @{
-        @"TextureQuality": @"Normal|High|Very High", @"ShaderQuality": @"Normal|High|Very High",
-        @"ShadowQuality": @"Off|Normal|High|Very High", @"Shadow_SoftShadows": @"Sharp|Soft||Softest",
-        @"ReflectionQuality": @"Normal|High|Very High|Ultra", @"ReflectionMSAA": @"Off||2x||4x",
-        @"WaterQuality": @"Normal|High|Very High", @"ParticleQuality": @"Normal|High|Very High|Ultra",
-        @"GrassQuality": @"Normal|High|Very High|Ultra", @"SSAO": @"Off|Normal|High",
-        @"PostFX": @"Normal|High|Very High|Ultra",
-    };
-    NSArray<NSString *> *names = [map[@(kGame[i].tag)] componentsSeparatedByString:@"|"];
-    int v = raw.intValue;
-    return v >= 0 && v < (int)names.count && names[(NSUInteger)v].length ? names[(NSUInteger)v] : raw;
-}
-static NSString *gamePath(void) {
-    static NSString *found;
-    if (found) return found;
-    NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:NSHomeDirectory()];
-    for (NSString *rel in en) {
-        if (en.level > 7) { [en skipDescendants]; continue; }
-        if (![rel.lastPathComponent.lowercaseString isEqualToString:@"settings.xml"]) continue;
-        NSString *p = [NSHomeDirectory() stringByAppendingPathComponent:rel];
-        NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-        if ([t containsString:@"<graphics>"]) { found = p; ENBLog(@"settings.xml: %@", p); break; }
-    }
-    return found;
-}
-static NSString *gameText(void) {
-    NSString *p = gamePath();
-    return p ? [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] : nil;
-}
-static NSTextCheckingResult *gameMatch(NSString *t, int i) {
-    if (!t) return nil;
-    NSString *pat = [NSString stringWithFormat:@"<%s\\s+value=\"([^\"]*)\"", kGame[i].tag];
-    return [[NSRegularExpression regularExpressionWithPattern:pat options:0 error:nil]
-            firstMatchInString:t options:0 range:NSMakeRange(0, t.length)];
-}
-
 @implementation ENBMenu
-
-- (void)gameRefresh {
-    NSString *t = gameText();
-    for (int i = 0; i < (int)self.gameValues.count; i++) {
-        NSTextCheckingResult *m = gameMatch(t, i);
-        self.gameValues[i].text = m ? gameName(i, [t substringWithRange:[m rangeAtIndex:1]]) : @"-";
-    }
-}
-- (void)gameStep:(UIButton *)b {
-    int i = (int)labs((long)b.tag) - 1;
-    NSString *t = gameText();
-    NSTextCheckingResult *m = gameMatch(t, i);
-    if (!m) { self.status.text = @"Không có mục này trong settings.xml"; return; }
-    NSString *old = [t substringWithRange:[m rangeAtIndex:1]], *val;
-    BOOL isBool = [old isEqualToString:@"true"] || [old isEqualToString:@"false"];
-    if (isBool) val = b.tag > 0 ? @"true" : @"false";
-    else {
-        float cur = old.floatValue;
-        float v = clampf(cur + (b.tag > 0 ? kGame[i].step : -kGame[i].step), kGame[i].lo, fmaxf(kGame[i].hi, cur));
-        // bỏ qua số không có tên (Soft Shadows, MSAA)
-        if (gameName(i, @"0").intValue == 0 && ![gameName(i, @"0") isEqualToString:@"0"]) {
-            NSString *n = [NSString stringWithFormat:@"%d", (int)lroundf(v)];
-            if ([gameName(i, n) isEqualToString:n]) v = clampf(v + (b.tag > 0 ? 1 : -1), kGame[i].lo, fmaxf(kGame[i].hi, cur));
-        }
-        val = [old containsString:@"."] ? [NSString stringWithFormat:@"%.6f", v] : [NSString stringWithFormat:@"%d", (int)lroundf(v)];
-    }
-    NSString *bak = [gamePath() stringByAppendingString:@".enbbak"];
-    if (![NSFileManager.defaultManager fileExistsAtPath:bak]) [NSFileManager.defaultManager copyItemAtPath:gamePath() toPath:bak error:nil];
-    NSString *out = [t stringByReplacingCharactersInRange:[m rangeAtIndex:1] withString:val];
-    BOOL ok = [out writeToFile:gamePath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    self.status.text = ok ? @"Đã ghi. Tắt hẳn game rồi mở lại." : @"Không ghi được file";
-    [self gameRefresh];
-}
-- (void)gameRestore {
-    NSString *p = gamePath();
-    NSData *d = p ? [NSData dataWithContentsOfFile:[p stringByAppendingString:@".enbbak"]] : nil;
-    BOOL ok = d && [d writeToFile:p atomically:YES];
-    self.status.text = ok ? @"Đã trả về cài đặt cũ" : @"Chưa có bản sao lưu";
-    [self gameRefresh];
-}
-- (CGFloat)gamePageIn:(UIScrollView *)pg {
-    CGFloat w = pg.bounds.size.width;
-    CGFloat y = [self header:@"Đồ hoạ game (vào lại mới ăn)" y:0 in:pg];
-    if (!gamePath()) {
-        UILabel *l = [self label:@"Không tìm thấy settings.xml của game." frame:CGRectMake(8, y, w - 16, 40)];
-        l.numberOfLines = 2;
-        [pg addSubview:l];
-        return y + 44;
-    }
-    self.gameValues = [NSMutableArray array];
-    for (int i = 0; i < GAME_N; i++) {
-        UILabel *name = [self label:@(kGame[i].title) frame:CGRectMake(4, y, w - 172, 32)];
-        name.adjustsFontSizeToFitWidth = YES;
-        [pg addSubview:name];
-        [self icon:@"−" frame:CGRectMake(w - 164, y, 34, 32) action:@selector(gameStep:) in:pg].tag = -(i + 1);
-        UILabel *v = [self label:@"" frame:CGRectMake(w - 128, y, 92, 32)];
-        v.textAlignment = NSTextAlignmentCenter;
-        v.adjustsFontSizeToFitWidth = YES;
-        [pg addSubview:v];
-        [self.gameValues addObject:v];
-        [self icon:@"+" frame:CGRectMake(w - 34, y, 34, 32) action:@selector(gameStep:) in:pg].tag = i + 1;
-        y += 38;
-    }
-    [self icon:@"Trả về cài đặt cũ" frame:CGRectMake(0, y, w, 36) action:@selector(gameRestore) in:pg];
-    [self gameRefresh];
-    return y + 42;
-}
 
 - (void)fxSwitch:(UISwitch *)s {
     if (s.tag == 1) {
@@ -4383,11 +4377,11 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *bar = [[UIK(UIScrollView) alloc] initWithFrame:CGRectMake(10, 44, W - 20, 40)];
     bar.showsHorizontalScrollIndicator = NO;
     [self.panel addSubview:bar];
-    NSArray<NSString *> *tabNames = @[@"Preset", @"Màu sắc", @"Ánh sáng", @"DLSS & Nét", @"Hệ thống", @"Game"];
-    CGFloat tw = MAX((W - 20 - 24) / 6, 84);
+    NSArray<NSString *> *tabNames = @[@"Preset", @"Màu sắc", @"Ánh sáng", @"DLSS & Nét", @"Hệ thống"];
+    CGFloat tw = MAX((W - 20 - 24) / 5, 84);
     self.pages = [NSMutableArray array];
     self.tabs = [NSMutableArray array];
-    for (int t = 0; t < 6; t++) {
+    for (int t = 0; t < 5; t++) {
         UIButton *b = [self buttonTitle:tabNames[t] frame:CGRectMake(t * (tw + 6), 4, tw, 32) action:@selector(tab:)];
         b.layer.cornerRadius = 16;
         b.tag = t;
@@ -4397,7 +4391,7 @@ static const uint32_t kHue[8][2] = {
         [self.panel addSubview:pg];
         [self.pages addObject:pg];
     }
-    bar.contentSize = CGSizeMake(6 * (tw + 6) - 6, 40);
+    bar.contentSize = CGSizeMake(5 * (tw + 6) - 6, 40);
     self.status = [self label:@"Chạm tên thanh trượt để về mặc định" frame:CGRectMake(18, H - 21, W - 36, 16)];
     self.status.font = [UIK(UIFont) systemFontOfSize:11];
     self.status.textColor = [UIK(UIColor) colorWithWhite:1 alpha:0.6];
@@ -4415,10 +4409,10 @@ static const uint32_t kHue[8][2] = {
         {1, "Phim và LUT", "lut lookamt filmic agx bleach technicolor levels"},
         {2, "Phơi sáng", "exposure adapt spotmeter contrast gamma shadows highlights hdr localtone"},
         {2, "Ngày / đêm / trong nhà", "nightbright nightbloom nightcontrast nightblue nighttrails traildecay intexposure intao"},
-        {2, "Bóng và ánh sáng hắt", "ao aoradius gi contact skyamb rim"},
+        {2, "Bóng và ánh sáng hắt", "ao aoradius gi contact skyamb rim sunshadow"},
         {2, "Nắng và đèn", "rays sunglow golden foliagesss bloom halation orton flare streak star"},
         {2, "Bề mặt", "envrefl gloss roadsparkle dryroadrefl"},
-        {2, "Bầu trời và sương", "skyboost skyzenith horizonglow horizonheight fog fogstart heightfog heightfogtop air dehaze"},
+        {2, "Bầu trời và sương", "skyboost skyzenith horizonglow horizonheight fog fogstart heightfog heightfogtop air aerialdepth dehaze"},
         {3, "DLSS 5 Neural", "dlsstemporal dlssopticalflow dlsssuperres dlssedge dlssfirefly dlssmaterial dlssmicroshadow dlssskin dlssgi"},
         {2, "Hiệu ứng xe và ánh sáng", "carheadlightpool ssrtgi dashglow sodiumfix carfocus impactfx"},
         {2, "Bầu trời và môi trường", "skyexposure groundcontrast nightstars aurora rainbow cloudcontrast waterdepthtint"},
@@ -4432,7 +4426,7 @@ static const uint32_t kHue[8][2] = {
     self.sliders = [NSMutableArray array];
     self.values = [NSMutableArray array];
     BOOL used[256] = { NO };
-    CGFloat ys[6] = { 0, 44, 44, 44, 44, 0 };
+    CGFloat ys[5] = { 0, 44, 44, 44, 44 };
     // Tìm kiếm nhanh độc lập ở đầu từng tab chỉnh thông số.
     for (int tab = 1; tab <= 4; ++tab) {
         UITextField *search = [[UIK(UITextField) alloc] initWithFrame:CGRectMake(8, 5, self.pages[tab].bounds.size.width - 16, 32)];
@@ -4487,6 +4481,8 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"Siêu Nét 4K (Full Detail)", 57, 0x0ea5e9, 0x10b981},
+        {"PC Ultra Realism (Full)", 56, 0x0ea5e9, 0x7c3aed},
         {"Giống video (kèm LUT)", 55, 0x6b7a5a, 0x0d1412},
         {"DLSS 5 Phim đậm", 47, 0x76b900, 0x111111}, {"DLSS 5 Đậm (mượt)", 48, 0x4d7c0f, 0x1c1917},
         {"Đời thực đậm", 38, 0x14532d, 0x1c1917},
@@ -4584,8 +4580,7 @@ static const uint32_t kHue[8][2] = {
         [self.lookTiles addObject:b];
     }
     ys[0] = y + ((nl + 1) / 2) * 44;
-    ys[5] = [self gamePageIn:self.pages[5]];
-    for (int t = 0; t < 6; t++) self.pages[t].contentSize = CGSizeMake(self.pages[t].bounds.size.width, ys[t] + 8);
+    for (int t = 0; t < 5; t++) self.pages[t].contentSize = CGSizeMake(self.pages[t].bounds.size.width, ys[t] + 8);
     [self tab:self.tabs[0]];
     [self refresh];
 }
@@ -4594,7 +4589,7 @@ static const uint32_t kHue[8][2] = {
     int n = (int)b.tag;
     self.back.colors = @[(__bridge id)[self rgb:kHue[n][1] a:1].CGColor, (__bridge id)[self rgb:0x0b1020 a:1].CGColor];
     self.panel.layer.borderColor = [UIK(UIColor) colorWithWhite:1 alpha:0.14].CGColor;
-    for (int t = 0; t < 6; t++) {
+    for (int t = 0; t < 5; t++) {
         BOOL on = t == b.tag;
         self.pages[t].hidden = !on;
         self.tabs[t].backgroundColor = on ? [self rgb:0x0EA5E9 a:1.0] : [UIK(UIColor) colorWithWhite:1 alpha:0.06];
