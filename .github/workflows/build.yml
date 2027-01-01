@@ -1,4 +1,5 @@
-name: Build ENB
+name: Build iOS Dylibs
+
 on:
   push:
   workflow_dispatch:
@@ -6,35 +7,33 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup iOS Toolchain & SDK
+      - name: Setup iOS SDK & Clang
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm
-          gh repo clone theos/sdks /tmp/sdks -- --depth=1
+          sudo apt-get update && sudo apt-get install -y clang lld curl xz-utils
+          mkdir -p /tmp/sdk
+          curl -L https://github.com | tar -xJ -C /tmp/sdk
 
       - name: Compile Dylibs
         run: |
           mkdir -p out
-          clang -target arm64-apple-ios14.0 \
-            -isysroot /tmp/sdks/iPhoneOS16.5.sdk \
-            -dynamiclib -fobjc-arc -O2 \
-            -fuse-ld=lld \
-            -Wl,-install_name,@rpath/ENB.dylib \
-            -framework Foundation \
-            -framework UIKit \
-            -framework Metal \
-            -framework QuartzCore \
-            -framework CoreGraphics \
-            ENB.m -o out/ENB.dylib
+          SDK=$(find /tmp/sdk -maxdepth 2 -name "*.sdk" | head -n 1)
+          for f in $(find . -maxdepth 3 -name "*.m" ! -path "./out/*"); do
+            base=$(basename "$f" .m)
+            clang -target arm64-apple-ios14.0 \
+              -isysroot "$SDK" \
+              -fuse-ld=lld \
+              -shared -fobjc-arc -O2 \
+              -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
+              -lz \
+              "$f" -o "out/${base}.dylib"
+          done
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ENB-dylib
-          path: out/ENB.dylib
+          name: iOS-Dylibs
+          path: out/*.dylib
