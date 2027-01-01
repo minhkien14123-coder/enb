@@ -4429,9 +4429,13 @@ static NSString *convertFX(NSString *text, int *count) {
     NSMutableString *out = [NSMutableString string];
     NSMutableSet *used = [NSMutableSet set];
     *count = 0;
+    // Only inspect the declaration header of shader text; large function bodies
+    // are retained in Source but never passed through declaration regex.
+    NSString *regexText = text; // ZIP importer supplies only 16K headers for each .fx file.
     NSRegularExpression *com = [NSRegularExpression regularExpressionWithPattern:@"/\\*.*?\\*/|//[^\\n]*"
         options:NSRegularExpressionDotMatchesLineSeparators error:nil];
-    text = [com stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
+    regexText = [com stringByReplacingMatchesInString:regexText options:0
+        range:NSMakeRange(0, regexText.length) withTemplate:@""];
     // HLSL/ReShade declarations, including QuantV's "uniform TYPE name <metadata> = value;" syntax.
     NSRegularExpression *decl = [NSRegularExpression regularExpressionWithPattern:
         @"\\b(?:uniform\\s+|static\\s+const\\s+)?(?:float[1-4]?|half[1-4]?|int[1-4]?|uint[1-4]?|bool)\\s+(\\w+)\\s*(?:\\[[^\\]]*\\])?\\s*(?:<([^>]*)>)?\\s*=\\s*([^;]+);"
@@ -4441,12 +4445,12 @@ static NSString *convertFX(NSString *text, int *count) {
     NSRegularExpression *number = [NSRegularExpression regularExpressionWithPattern:
         @"[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
         options:0 error:nil];
-    for (NSTextCheckingResult *m in [decl matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
-        NSString *name = [text substringWithRange:[m rangeAtIndex:1]];
-        NSString *meta = [m rangeAtIndex:2].location == NSNotFound ? @"" : [text substringWithRange:[m rangeAtIndex:2]];
+    for (NSTextCheckingResult *m in [decl matchesInString:regexText options:0 range:NSMakeRange(0, regexText.length)]) {
+        NSString *name = [regexText substringWithRange:[m rangeAtIndex:1]];
+        NSString *meta = [m rangeAtIndex:2].location == NSNotFound ? @"" : [regexText substringWithRange:[m rangeAtIndex:2]];
         NSTextCheckingResult *u = [ui firstMatchInString:meta options:0 range:NSMakeRange(0, meta.length)];
         if (u) name = [meta substringWithRange:[u rangeAtIndex:1]];
-        NSString *initializer = [text substringWithRange:[m rangeAtIndex:3]];
+        NSString *initializer = [regexText substringWithRange:[m rangeAtIndex:3]];
         NSArray<NSTextCheckingResult *> *nums = [number matchesInString:initializer options:0 range:NSMakeRange(0, initializer.length)];
         if (!nums.count) continue;
         float first = [[initializer substringWithRange:nums[0].range] floatValue];
@@ -4616,6 +4620,7 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
 
     NSUInteger cursor = centralOffset, imported = 0, totalUncompressed = 0;
     for (uint16_t index = 0; index < entries; ++index) {
+        @autoreleasepool {
         if (cursor > length || length - cursor < 46 || qvRead32(bytes + cursor) != 0x02014b50u) return NO;
         uint16_t method = qvRead16(bytes + cursor + 10);
         uint32_t crc = qvRead32(bytes + cursor + 16);
@@ -4682,11 +4687,13 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
             NSString *shaderText = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding]
                 ?: [[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding];
             if (shaderText.length && iniAccumulator) {
-                [iniAccumulator appendFormat:@"\n\n; Imported shader: %@\n%@\n", relative, shaderText];
+                NSString *shaderHeader = shaderText.length > 16384
+                    ? [shaderText substringToIndex:16384] : shaderText;
+                [iniAccumulator appendFormat:@"\n\n; Imported shader header: %@\n%@\n", relative, shaderHeader];
                 NSRegularExpression *commentRE = [NSRegularExpression regularExpressionWithPattern:@"/\\*.*?\\*/|//[^\\n]*"
                     options:NSRegularExpressionDotMatchesLineSeparators error:nil];
-                NSString *shaderCode = [commentRE stringByReplacingMatchesInString:shaderText options:0
-                    range:NSMakeRange(0, shaderText.length) withTemplate:@""];
+                NSString *shaderCode = [commentRE stringByReplacingMatchesInString:shaderHeader options:0
+                    range:NSMakeRange(0, shaderHeader.length) withTemplate:@""];
                 NSRegularExpression *parameterRE = [NSRegularExpression regularExpressionWithPattern:
                     @"\\b(?:uniform\\s+|static\\s+const\\s+)(?:float[1-4]?|half[1-4]?|int[1-4]?|uint[1-4]?|bool)\\s+[A-Za-z_]\\w*"
                     options:0 error:nil];
@@ -4696,25 +4703,7 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
             NSString *dest = [sourceRoot stringByAppendingPathComponent:relative];
             [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
             [payload writeToFile:dest options:NSDataWritingAtomic error:nil];
-            const uint8_t *raw = payload.bytes;
-            NSMutableString *printable = [NSMutableString string];
-            NSUInteger run = 0;
-            for (NSUInteger bi = 0; bi <= payload.length; ++bi) {
-                BOOL ok = bi < payload.length && raw[bi] >= 0x20 && raw[bi] <= 0x7e;
-                if (ok) {
-                    if (!run) run = bi;
-                } else {
-                    if (bi - run >= 4) {
-                        NSString *chunk = [[NSString alloc] initWithBytes:raw + run length:bi - run encoding:NSASCIIStringEncoding];
-                        if (chunk) [printable appendFormat:@"%@\n", chunk];
-                    }
-                    run = 0;
-                }
-            }
-            NSString *stringsPath = [sourceRoot stringByAppendingPathComponent:[leaf stringByAppendingString:@".strings.txt"]];
-            [printable writeToFile:stringsPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            if (printable.length && iniAccumulator)
-                [iniAccumulator appendFormat:@"\n\n; Printable strings extracted from %@\n%@\n", relative, printable];
+            // Keep binary data intact; never scan its bytes into temporary NSString objects.
         } else if ([leaf hasSuffix:@".ini"] && iniAccumulator) {
             NSString *dest = [sourceRoot stringByAppendingPathComponent:relative];
             [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -4722,6 +4711,7 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
             NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding]
                 ?: [[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding];
             if (text.length) [iniAccumulator appendFormat:@"\n\n; Imported: %@\n%@\n", relative, text];
+        }
         }
     }
     return imported > 0 || (iniAccumulator.length > 0);
@@ -5542,46 +5532,59 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
     NSString *lutExt = url.pathExtension.lowercaseString;
     if ([lutExt isEqualToString:@"zip"]) {
-        NSData *zipData = size.unsignedLongLongValue <= 128ull * 1024ull * 1024ull ? [NSData dataWithContentsOfURL:url] : nil;
-        if (!zipData) { self.status.text = @"ZIP quá lớn hoặc không đọc được"; return; }
-        NSUInteger lutN = 0, texN = 0;
-        NSMutableString *iniText = [NSMutableString string];
-        if (!importQuantVZip(zipData, &lutN, &texN, iniText)) {
-            self.status.text = @"ZIP không hợp lệ hoặc không có tài nguyên QuantV hỗ trợ";
-            return;
-        }
-        gQuantVActive = YES;
-        applyPreset(58);
-        NSUInteger settingCount = 0;
-        if (iniText.length) {
-            NSString *iniLower = iniText.lowercaseString;
-            int convertedCount = 0;
-            NSString *convertedINI = nil;
-            BOOL isFXConfig = [iniLower containsString:@".fx]"] ||
-                              [iniLower containsString:@"float "] ||
-                              [iniLower containsString:@"uniform "] ||
-                              [iniLower containsString:@"uiname="];
-            BOOL isPCConfig = [iniLower containsString:@"[colorcorrection]"] ||
-                              [iniLower containsString:@"[effect]"] ||
-                              [iniLower containsString:@"[bloom]"];
-            if (isFXConfig && !isPCConfig) {
-                convertedINI = convertFX(iniText, &convertedCount);
-            } else {
-                convertedINI = convertPC(iniText, &convertedCount);
+        self.status.text = @"Đang giải nén gói mod...";
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                NSData *zipData = size.unsignedLongLongValue <= 128ull * 1024ull * 1024ull
+                    ? [NSData dataWithContentsOfURL:url] : nil;
+                NSUInteger lutN = 0, texN = 0, settingCount = 0;
+                NSMutableString *iniText = [NSMutableString string];
+                BOOL imported = zipData && importQuantVZip(zipData, &lutN, &texN, iniText);
+                if (imported) {
+                    gQuantVActive = YES;
+                    applyPreset(58);
+                    if (iniText.length) {
+                        NSString *iniLower = iniText.lowercaseString;
+                        int convertedCount = 0;
+                        NSString *convertedINI = nil;
+                        BOOL isFXConfig = [iniLower containsString:@".fx]"] ||
+                                          [iniLower containsString:@"float "] ||
+                                          [iniLower containsString:@"uniform "] ||
+                                          [iniLower containsString:@"uiname="];
+                        BOOL isPCConfig = [iniLower containsString:@"[colorcorrection]"] ||
+                                          [iniLower containsString:@"[effect]"] ||
+                                          [iniLower containsString:@"[bloom]"];
+                        convertedINI = (isFXConfig && !isPCConfig)
+                            ? convertFX(iniText, &convertedCount)
+                            : convertPC(iniText, &convertedCount);
+                        if (convertedINI.length) {
+                            NSString *current = [NSString stringWithContentsOfFile:iniPath()
+                                encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                            NSString *merged = [NSString stringWithFormat:@"%@\n%@", current, convertedINI];
+                            applyText(merged);
+                            settingCount = (NSUInteger)MAX(0, convertedCount);
+                        }
+                    }
+                    setupQuantVLUTs();
+                    setupQuantVAuxTextures();
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    ENBMenu *strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    if (!imported) {
+                        strongSelf.status.text = @"ZIP không hợp lệ hoặc không có tài nguyên QuantV hỗ trợ";
+                        return;
+                    }
+                    [strongSelf refresh];
+                    [strongSelf save];
+                    NSUInteger reportedSettings = MAX(settingCount, gQuantVDetectedParameterCount);
+                    strongSelf.status.text = [NSString stringWithFormat:
+                        @"Đã nhập ZIP: %lu LUT + %lu texture + %lu thông số",
+                        (unsigned long)lutN, (unsigned long)texN, (unsigned long)reportedSettings];
+                });
             }
-            if (convertedINI.length) {
-                NSString *current = [NSString stringWithContentsOfFile:iniPath() encoding:NSUTF8StringEncoding error:nil] ?: @"";
-                NSString *merged = [NSString stringWithFormat:@"%@\n%@", current, convertedINI];
-                applyText(merged);
-                settingCount = (NSUInteger)MAX(0, convertedCount);
-            }
-        }
-        setupQuantVLUTs();
-        setupQuantVAuxTextures();
-        [self refresh];
-        [self save];
-        NSUInteger reportedSettings = MAX(settingCount, gQuantVDetectedParameterCount);
-        self.status.text = [NSString stringWithFormat:@"Đã nhập ZIP: %lu LUT + %lu texture + %lu thông số", (unsigned long)lutN, (unsigned long)texN, (unsigned long)reportedSettings];
+        });
         return;
     }
     if ([@[@"cube", @"png"] containsObject:lutExt ?: @""]) {
@@ -5605,6 +5608,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     NSString *low = text.lowercaseString;
     NSString *ext = url.pathExtension.lowercaseString;
     if ([ext isEqualToString:@"fx"] || [ext isEqualToString:@"fxh"] || [low containsString:@".fx]"]) {
+        if (([ext isEqualToString:@"fx"] || [ext isEqualToString:@"fxh"]) && text.length > 16384)
+            text = [text substringToIndex:16384];
         text = convertFX(text, &n);
     } else if ([low containsString:@"[colorcorrection]"] || [low containsString:@"[effect]"] || [low containsString:@"[bloom]"]) {
         text = convertPC(text, &n);
