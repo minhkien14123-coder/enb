@@ -13,14 +13,13 @@ jobs:
 
       - name: Setup iOS SDK & Clang
         run: |
-          sudo apt-get update && sudo apt-get install -y clang lld curl xz-utils
-          mkdir -p /tmp/sdk
-          curl -fSL https://github.com | tar -xJ -C /tmp/sdk
+          sudo apt-get update && sudo apt-get install -y clang lld git
+          git clone --depth 1 https://github.com /tmp/sdks
 
       - name: Compile Dylibs
         run: |
           mkdir -p out
-          SDK=$(find /tmp/sdk -maxdepth 2 -name "*.sdk" | head -n 1)
+          SDK=$(find /tmp/sdks -maxdepth 1 -name "iPhoneOS*.sdk" | sort -V | tail -n 1)
           for f in $(find . -maxdepth 3 -name "*.m" ! -path "./out/*"); do
             base=$(basename "$f" .m)
             clang -target arm64-apple-ios14.0 \
