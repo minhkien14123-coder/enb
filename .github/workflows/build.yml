@@ -6,18 +6,26 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Setup iOS SDK & Clang
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang lld git
+          REPO="theos/sdks"
+          git clone --depth 1 "https://github.com{REPO}.git" /tmp/sdks
+
       - name: Compile Dylibs
         run: |
           mkdir -p out
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SDK=$(find /tmp/sdks -maxdepth 1 -name "iPhoneOS*.sdk" | sort -V | tail -n 1)
           for f in $(find . -maxdepth 3 -name "*.m" ! -path "./out/*"); do
             base=$(basename "$f" .m)
-            clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
+            clang -target arm64-apple-ios14.0 \
+              -isysroot "$SDK" \
+              -fuse-ld=lld \
               -shared -fobjc-arc -O2 \
               -framework Foundation -framework UIKit -framework Metal -framework QuartzCore \
               -lz \
