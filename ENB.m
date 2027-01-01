@@ -4657,7 +4657,7 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
             // lutFromImage chuyển trực tiếp sang texture Metal; lưu bản PNG chuẩn.
             if (loadLut(payload, @"bmp", NO, NO)) {
                 UIImage *paletteImage = [UIImage imageWithData:payload];
-                NSData *png = [paletteImage respondsToSelector:@selector(pngData)] ? [paletteImage pngData] : nil;
+                NSData *png = paletteImage ? UIImagePNGRepresentation(paletteImage) : nil;
                 if (png.length) {
                     NSString *dest = [docDir() stringByAppendingPathComponent:@"enb_lut.png"];
                     [png writeToFile:dest options:NSDataWritingAtomic error:nil];
