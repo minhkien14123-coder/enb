@@ -2195,7 +2195,7 @@ float hudCalm(float2 uv) { return 0.0f; }
             }
         }
         // LUT kiểu PC, tự chuyển giữa file ngày và file đêm
-        if (p.lutAmt > 0.0f) {
+        if (p.lutAmt > 0.0f && qvEnabled == 0u) {
             float3 in3 = saturate(c);
             float3 day = c;
             if (p.lutDay > 0.5f) {
@@ -2384,7 +2384,8 @@ float hudCalm(float2 uv) { return 0.0f; }
         c = qv_color_pass_lighting(c, p, qvLive);
         c = qv_color_pass_dirt(c, qv18673, qv18690, uv, p.lensDirt, qvLive);
         c = qv_color_pass_distortion(c, qvDX, qv18673, qv18690, src, uv, px,
-                                     qvAmount * (0.15f + 0.35f * saturate(car.rain.z)), qvLive);
+                                     qvAmount * (0.15f + 0.35f * saturate(car.rain.z)),
+                                     (qvLive && car.rain.z > 0.015f));
         // Post passes: color AA, FXAA, contrast-adaptive sharpening.
         c = qv_post_pass_colAA(c, src, uv, px, qvLive);
         c = qv_post_pass_fxaa(c, src, uv, px, max(p.fxaa, p.smaaEdge), qvLive);
@@ -2564,6 +2565,7 @@ static volatile BOOL gCamRefOK;
 
 static volatile BOOL gHideAll;   // chế độ ẩn toàn bộ nút: bật / tắt trong menu
 static volatile BOOL gQuantVActive;
+static NSUInteger gQuantVDetectedParameterCount; // số khai báo uniform/static const được quét từ shader nguồn
 static volatile float gQuantVWeatherMix;
 static uint32_t qvJoaat(NSString *name);
 static void selectQuantVLUT(uint32_t prevHash, uint32_t nextHash, float transition, float gameHour, BOOL interior);
@@ -2823,6 +2825,7 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n >= 1 && n <= 57) gQuantVActive = NO;
     if (n == 58) { // QuantV LUT Native: LUT thời tiết gốc + post-process ENB vừa phải
         gQuantVActive = YES;
         gQuantVWeatherMix = 0.0f;
@@ -3394,6 +3397,11 @@ static id<MTLTexture> lutFromImage(NSData *data) {
     if (!getW || !getH || !space || !spaceFree || !create || !draw || !ctxFree) return nil;
     size_t w = getW(img), h = getH(img), n = 0, perRow = 0;
     if (h >= 2 && h <= 64 && w == h * h) { n = h; perRow = h; }
+    else if (w == 256 && h == 256) {
+        // ENB enbpalette.bmp: 16x16 ô, mỗi ô 16x16 pixel = LUT 16^3.
+        n = 16;
+        perRow = 16;
+    }
     else if (w == h && w <= 4096) {
         n = (size_t)lround(cbrt((double)w * h));
         if (n < 2 || n > 64 || n * n * n != w * h || w % n) return nil;
@@ -3441,7 +3449,7 @@ static void setupLut(void) {
     gLut = lutTexture(id2, 2);
     gLutNight = gLut;
     for (int night = 0; night < 2; night++)
-        for (NSString *ext in @[@"cube", @"png"]) {
+        for (NSString *ext in @[@"cube", @"png", @"bmp"]) {
             NSString *path = [[docDir() stringByAppendingPathComponent:night ? @"enb_lut_night" : @"enb_lut"] stringByAppendingPathExtension:ext];
             if (loadLut([NSData dataWithContentsOfFile:path], ext, NO, night)) break;
         }
@@ -4308,89 +4316,153 @@ static NSDate *iniDate(void) {
     return [NSFileManager.defaultManager attributesOfItemAtPath:iniPath() error:nil].fileModificationDate;
 }
 
-// Đổi enbseries.ini của PC sang thông số ở đây. Chỉ lấy được vài mục cơ bản; shader .fx không chạy được.
-static NSString *convertPC(NSString *text, int *count) {
-    NSMutableString *out = [NSMutableString string];
-    NSString *sec = @"";
-    *count = 0;
+// Ánh xạ tên biến ENB/ReShade/QuantV sang các trường mà ENBParams thực sự hỗ trợ.
+static NSString *enbMappedKey(NSString *name) {
+    NSString *n = [[name lowercaseString] stringByReplacingOccurrencesOfString:@"_" withString:@""];
+    n = [n stringByReplacingOccurrencesOfString:@" " withString:@""];
+    // Phân biệt ngữ cảnh trước khi xét tên hiệu ứng chung.
+    if ([n containsString:@"interior"] || [n hasSuffix:@"int"]) {
+        if ([n containsString:@"ao"] || [n containsString:@"occlusion"]) return @"intAO";
+        if ([n containsString:@"exposure"] || [n containsString:@"brightness"] || [n containsString:@"light"]) return @"intExposure";
+    }
+    if ([n containsString:@"night"]) {
+        if ([n containsString:@"bloom"]) return @"nightBloom";
+        if ([n containsString:@"contrast"]) return @"nightContrast";
+        if ([n containsString:@"satur"]) return @"nightSat";
+        if ([n containsString:@"bright"] || [n containsString:@"exposure"] || [n containsString:@"gamma"]) return @"nightBright";
+    }
+    if ([n containsString:@"smaa"]) return @"smaaEdge";
+    if ([n containsString:@"fxaa"] || [n containsString:@"antialias"]) return @"fxaa";
+    if ([n containsString:@"cas"]) return @"cas";
+    if ([n containsString:@"sharpen"] || [n containsString:@"sharpness"]) return @"sharpen";
+    if ([n containsString:@"dof"] || [n containsString:@"depthoffield"] || [n containsString:@"depthoffocus"]) return @"dof";
+    if ([n containsString:@"vignette"]) return @"vignette";
+    if ([n containsString:@"grain"] || [n containsString:@"noise"]) return @"grain";
+    if ([n containsString:@"rain"] || [n containsString:@"raindrop"]) return @"carRain";
+    if ([n containsString:@"wetroad"]) return @"wetRoad";
+    if ([n containsString:@"lensdirt"] || [n containsString:@"dirt"]) return @"lensDirt";
+    if ([n containsString:@"lens"]) return @"lensDirt";
+    if ([n containsString:@"flare"]) return @"flare";
+    if ([n containsString:@"sunray"] || [n containsString:@"godray"] || [n containsString:@"rays"]) return @"rays";
+    if ([n containsString:@"bloom"]) return @"bloom";
+    if ([n containsString:@"ssao"] || [n containsString:@"ambientocclusion"] || [n isEqualToString:@"ao"] || [n hasPrefix:@"ao"]) return @"ao";
+    if ([n containsString:@"globalillumination"] || [n containsString:@"indirectlighting"] || [n isEqualToString:@"gi"] || [n containsString:@"ssrtgi"]) return @"gi";
+    if ([n containsString:@"reflection"] || [n containsString:@"envrefl"]) return @"envRefl";
+    if ([n containsString:@"gloss"] || [n containsString:@"specular"]) return @"gloss";
+    if ([n containsString:@"tealorange"] || [n containsString:@"teal&orange"]) return @"tealOrange";
+    if ([n containsString:@"vegetation"] || [n containsString:@"foliage"] || [n containsString:@"leaf"] || [n containsString:@"plant"]) return @"leafSat";
+    if ([n containsString:@"sky"]) {
+        if ([n containsString:@"sat"] || [n containsString:@"color"]) return @"skyColorSat";
+        return @"skyBoost";
+    }
+    if ([n containsString:@"temperature"] || [n containsString:@"whitebalance"] || [n containsString:@"colortemp"]) return @"temperature";
+    if ([n containsString:@"vibrance"]) return @"vibrance";
+    if ([n containsString:@"saturation"] || [n containsString:@"saturate"]) return @"saturation";
+    if ([n containsString:@"highlight"]) return @"highlights";
+    if ([n containsString:@"shadow"]) return @"shadows";
+    if ([n containsString:@"contrast"]) return @"contrast";
+    if ([n containsString:@"gamma"]) return @"gamma";
+    if ([n containsString:@"adapt"]) return @"adapt";
+    if ([n containsString:@"exposure"] || [n containsString:@"brightness"] || [n containsString:@"bright"]) return @"exposure";
+    if ([n containsString:@"aces"] || [n containsString:@"filmic"]) return @"filmic";
+    if ([n containsString:@"agx"]) return @"agx";
+    if ([n containsString:@"hdr"]) return @"hdr";
+    return nil;
+}
+
+static void takeFX(NSString *name, float v, NSMutableString *out, NSMutableSet *used, int *count) {
+    if (!isfinite(v)) return;
+    NSString *key = enbMappedKey(name);
+    if (!key) return;
+    // Các biến enable dạng 0/1 vẫn được chuyển thành cường độ tương ứng.
+    float x = v;
+    NSString *n = name.lowercaseString;
+    if ([n containsString:@"gamma"] && fabsf(v) > 0.0001f) x = 1.0f / v;
+    if ([key isEqualToString:@"bloom"] && (fabsf(v) > 0.3f)) x = v * 0.067f;
+    if ([key isEqualToString:@"exposure"] && [n containsString:@"brightness"] && fabsf(v) > 4.0f) x = v / 100.0f;
+    if ([used containsObject:key]) return;
+    [used addObject:key];
+    [out appendFormat:@"%@=%g\n", key, x];
+    (*count)++;
+}
+
+static void parseENBKeyValueLines(NSString *text, NSMutableString *out, NSMutableSet *used, int *count) {
+    NSString *section = @"";
     for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSString *line = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        if ([line hasPrefix:@"["] && [line hasSuffix:@"]"]) { sec = line.lowercaseString; continue; }
-        NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
-        if (kv.count != 2) continue;
-        NSString *k = [kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
-        NSString *val = [kv[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
-        float v = val.floatValue;
-        BOOL off = [val isEqualToString:@"false"];
-        NSString *add = nil;
-        if ([sec isEqualToString:@"[colorcorrection]"]) {
-            if ([k isEqualToString:@"brightness"]) add = [NSString stringWithFormat:@"exposure=%f", v];
-            else if ([k isEqualToString:@"gammacurve"] && v > 0.1f) add = [NSString stringWithFormat:@"gamma=%f", 1.0f / v];
-        } else if ([sec isEqualToString:@"[bloom]"]) {
-            if ([k isEqualToString:@"amountday"] || [k isEqualToString:@"amount"]) add = [NSString stringWithFormat:@"bloom=%f", v * 0.067f];
-        } else if ([sec isEqualToString:@"[effect]"] && off) {
-            if ([k isEqualToString:@"enablebloom"]) add = @"bloom=0";
-            else if ([k isEqualToString:@"enableambientocclusion"]) add = @"ao=0";
-            else if ([k isEqualToString:@"enablelens"]) add = @"flare=0";
-            else if ([k isEqualToString:@"enablesunrays"]) add = @"rays=0";
-            else if ([k isEqualToString:@"enabledepthoffield"]) add = @"autofocus=0";
+        if (!line.length || [line hasPrefix:@";"] || [line hasPrefix:@"#"]) continue;
+        if ([line hasPrefix:@"["] && [line hasSuffix:@"]"]) { section = line; continue; }
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSString *vstr = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        vstr = [[vstr componentsSeparatedByString:@";"].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSString *lower = vstr.lowercaseString;
+        if ([lower isEqualToString:@"true"] || [lower isEqualToString:@"false"]) {
+            float flag = [lower isEqualToString:@"true"] ? 1.0f : 0.0f;
+            NSString *kn = k.lowercaseString;
+            if ([kn hasPrefix:@"enable"] || [kn hasPrefix:@"use"]) {
+                NSString *mapped = enbMappedKey([kn substringFromIndex:([kn hasPrefix:@"enable"] ? 6 : 3)]);
+                if (mapped && ![used containsObject:mapped]) {
+                    [used addObject:mapped]; [out appendFormat:@"%@=%g\n", mapped, flag]; (*count)++;
+                }
+            }
+            continue;
         }
-        if (add) { [out appendFormat:@"%@\n", add]; (*count)++; }
+        NSScanner *scanner = [NSScanner scannerWithString:vstr];
+        double value = 0;
+        if (![scanner scanDouble:&value] || !scanner.isAtEnd || !isfinite(value)) continue;
+        NSString *fullName = [NSString stringWithFormat:@"%@ %@", section, k];
+        takeFX(fullName, (float)value, out, used, count);
     }
+}
+
+static NSString *convertPC(NSString *text, int *count) {
+    NSMutableString *out = [NSMutableString string];
+    NSMutableSet *used = [NSMutableSet set];
+    *count = 0;
+    parseENBKeyValueLines(text, out, used, count);
     return out;
 }
 
-// File .fx / .fx.ini của PC: không chạy được shader DirectX, chỉ lấy các con số có tên quen thuộc.
-static void takeFX(NSString *name, float v, NSMutableString *out, NSMutableSet *used, int *count) {
-    NSString *n = name.lowercaseString;
-    NSString *key = nil;
-    float x = v;
-    if ([n containsString:@"night"] || [n containsString:@"interior"]) return;     // chỉ lấy giá trị ban ngày
-    if ([n hasPrefix:@"rain"] || [n containsString:@"lens"]) return;               // thông số của hiệu ứng mưa / ống kính riêng
-    if ([n containsString:@"saturation"] && v >= 0 && v <= 2) key = @"saturation";
-    else if ([n containsString:@"contrast"] && v >= 0.7f && v <= 1.5f) key = @"contrast";
-    else if (([n containsString:@"exposure"] || [n containsString:@"brightness"]) && v >= 0.5f && v <= 1.8f) key = @"exposure";
-    else if ([n containsString:@"gamma"] && v >= 0.65f && v <= 1.6f) { key = @"gamma"; x = 1.0f / v; }
-    else if ([n containsString:@"sharp"] && v >= 0 && v <= 3) key = @"sharpen";
-    else if ([n containsString:@"vignette"] && v >= 0 && v <= 1) key = @"vignette";
-    else if ([n containsString:@"vibrance"] && v >= 0 && v <= 1) key = @"vibrance";
-    else if ([n containsString:@"grain"] && v >= 0 && v <= 0.05f) key = @"grain";
-    else if ([n containsString:@"bloom"] && ([n containsString:@"amount"] || [n containsString:@"intensity"]) && v >= 0 && v <= 5) {
-        key = @"bloom"; x = v <= 0.3f ? v : v * 0.067f;     // số nhỏ là đã cùng thang với bản này
-    }
-    if (!key || [used containsObject:key]) return;
-    [used addObject:key];
-    [out appendFormat:@"%@=%f\n", key, x];
-    (*count)++;
-}
 static NSString *convertFX(NSString *text, int *count) {
     NSMutableString *out = [NSMutableString string];
     NSMutableSet *used = [NSMutableSet set];
     *count = 0;
-    // bỏ chú thích
     NSRegularExpression *com = [NSRegularExpression regularExpressionWithPattern:@"/\\*.*?\\*/|//[^\\n]*"
-                                   options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+        options:NSRegularExpressionDotMatchesLineSeparators error:nil];
     text = [com stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
-    // dạng trong file .fx:  float TenBien <string UIName="..."; ...> = {1.0};
+    // HLSL/ReShade declarations, including QuantV's "uniform TYPE name <metadata> = value;" syntax.
     NSRegularExpression *decl = [NSRegularExpression regularExpressionWithPattern:
-        @"\\b(?:float|int)\\s+(\\w+)\\s*(?:<([^>]*)>)?\\s*=\\s*\\{?\\s*(-?[0-9]*\\.?[0-9]+)" options:0 error:nil];
-    NSRegularExpression *ui = [NSRegularExpression regularExpressionWithPattern:@"UIName\\s*=\\s*\"([^\"]*)\"" options:0 error:nil];
+        @"\\b(?:uniform\\s+|static\\s+const\\s+)?(?:float[1-4]?|half[1-4]?|int[1-4]?|uint[1-4]?|bool)\\s+(\\w+)\\s*(?:\\[[^\\]]*\\])?\\s*(?:<([^>]*)>)?\\s*=\\s*([^;]+);"
+        options:0 error:nil];
+    NSRegularExpression *ui = [NSRegularExpression regularExpressionWithPattern:@"UIName\\s*=\\s*\"([^\"]*)\""
+        options:NSRegularExpressionCaseInsensitive error:nil];
+    NSRegularExpression *number = [NSRegularExpression regularExpressionWithPattern:
+        @"[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+        options:0 error:nil];
     for (NSTextCheckingResult *m in [decl matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
         NSString *name = [text substringWithRange:[m rangeAtIndex:1]];
-        if ([m rangeAtIndex:2].location != NSNotFound) {
-            NSString *note = [text substringWithRange:[m rangeAtIndex:2]];
-            NSTextCheckingResult *u = [ui firstMatchInString:note options:0 range:NSMakeRange(0, note.length)];
-            if (u) name = [note substringWithRange:[u rangeAtIndex:1]];
+        NSString *meta = [m rangeAtIndex:2].location == NSNotFound ? @"" : [text substringWithRange:[m rangeAtIndex:2]];
+        NSTextCheckingResult *u = [ui firstMatchInString:meta options:0 range:NSMakeRange(0, meta.length)];
+        if (u) name = [meta substringWithRange:[u rangeAtIndex:1]];
+        NSString *initializer = [text substringWithRange:[m rangeAtIndex:3]];
+        NSArray<NSTextCheckingResult *> *nums = [number matchesInString:initializer options:0 range:NSMakeRange(0, initializer.length)];
+        if (!nums.count) continue;
+        float first = [[initializer substringWithRange:nums[0].range] floatValue];
+        takeFX(name, first, out, used, count);
+        // QuantV's DAY | NIGHT float2 controls map to the existing day/night ENB controls.
+        if (nums.count > 1) {
+            NSString *lowerName = name.lowercaseString;
+            float second = [[initializer substringWithRange:nums[1].range] floatValue];
+            if ([lowerName containsString:@"bright"]) takeFX([name stringByAppendingString:@" Night"], second, out, used, count);
+            else if ([lowerName containsString:@"contrast"]) takeFX([name stringByAppendingString:@" Night"], second, out, used, count);
+            else if ([lowerName containsString:@"satur"]) takeFX([name stringByAppendingString:@" Night"], second, out, used, count);
+            else if ([lowerName containsString:@"gamma"]) takeFX([name stringByAppendingString:@" Night"], second, out, used, count);
         }
-        takeFX(name, [text substringWithRange:[m rangeAtIndex:3]].floatValue, out, used, count);
     }
-    // dạng trong file .fx.ini:  Ten=1.0
-    if ([text.lowercaseString containsString:@".fx]"]) {
-        for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-            NSArray<NSString *> *kv = [line componentsSeparatedByString:@"="];
-            if (kv.count == 2) takeFX(kv[0], kv[1].floatValue, out, used, count);
-        }
-    }
+    // INI and _weatherlist.ini: retain section + key context for suffix/group mapping.
+    parseENBKeyValueLines(text, out, used, count);
     return out;
 }
 
@@ -4531,9 +4603,16 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
 
     NSString *base = [docDir() stringByAppendingPathComponent:@"QuantV"];
     NSString *lutRoot = [base stringByAppendingPathComponent:@"LUT"];
+    NSString *sourceRoot = [base stringByAppendingPathComponent:@"Source"];
     NSFileManager *fm = NSFileManager.defaultManager;
+    // Import là thao tác thay thế: xóa toàn bộ bộ cũ trước khi ghi bộ mới.
+    [fm removeItemAtPath:base error:nil];
+    gQuantVLUTs = [NSMutableDictionary dictionary];
+    gQuantVAuxTextures = [NSMutableDictionary dictionary];
+    gQuantVLastKey = nil;
+    gQuantVDetectedParameterCount = 0;
     [fm createDirectoryAtPath:lutRoot withIntermediateDirectories:YES attributes:nil error:nil];
-    [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:sourceRoot withIntermediateDirectories:YES attributes:nil error:nil];
 
     NSUInteger cursor = centralOffset, imported = 0, totalUncompressed = 0;
     for (uint16_t index = 0; index < entries; ++index) {
@@ -4563,6 +4642,7 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
         BOOL aux = [@[@"18673.png", @"18690.png", @"lensrain.png", @"dx.png"] containsObject:leaf];
         BOOL isCube = [leaf hasSuffix:@".cube"];
         BOOL isPNG = [leaf hasSuffix:@".png"];
+        BOOL isBMP = [leaf hasSuffix:@".bmp"];
         BOOL isLUTPath = [lower containsString:@"/lut/"] || [lower hasPrefix:@"lut/"] ||
                          [leaf hasPrefix:@"w_"] || [leaf hasPrefix:@"global_"] || [leaf hasPrefix:@"interior_"];
         if (aux) {
@@ -4572,13 +4652,73 @@ static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *t
                 if (textureCount) (*textureCount)++;
                 imported++;
             }
+        } else if ([leaf isEqualToString:@"enbpalette.bmp"] && isBMP) {
+            // ENB 256x256 palette là LUT 16^3. UIImage/CoreGraphics decode BMP,
+            // lutFromImage chuyển trực tiếp sang texture Metal; lưu bản PNG chuẩn.
+            if (loadLut(payload, @"bmp", NO, NO)) {
+                UIImage *paletteImage = [UIImage imageWithData:payload];
+                NSData *png = [paletteImage respondsToSelector:@selector(pngData)] ? [paletteImage pngData] : nil;
+                if (png.length) {
+                    NSString *dest = [docDir() stringByAppendingPathComponent:@"enb_lut.png"];
+                    [png writeToFile:dest options:NSDataWritingAtomic error:nil];
+                } else {
+                    // Giữ dữ liệu gốc nếu encoder PNG không khả dụng; setupLut vẫn có thể đọc BMP.
+                    NSString *dest = [docDir() stringByAppendingPathComponent:@"enb_lut.bmp"];
+                    [payload writeToFile:dest options:NSDataWritingAtomic error:nil];
+                }
+                if (lutCount) (*lutCount)++;
+                imported++;
+            }
         } else if (isCube || (isPNG && isLUTPath)) {
             NSString *dest = [lutRoot stringByAppendingPathComponent:leaf];
             if ([payload writeToFile:dest options:NSDataWritingAtomic error:nil]) {
                 if (lutCount) (*lutCount)++;
                 imported++;
             }
+        } else if ([leaf hasSuffix:@".fx"] || [leaf hasSuffix:@".fxh"]) {
+            NSString *dest = [sourceRoot stringByAppendingPathComponent:relative];
+            [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [payload writeToFile:dest options:NSDataWritingAtomic error:nil];
+            NSString *shaderText = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding]
+                ?: [[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding];
+            if (shaderText.length && iniAccumulator) {
+                [iniAccumulator appendFormat:@"\n\n; Imported shader: %@\n%@\n", relative, shaderText];
+                NSRegularExpression *commentRE = [NSRegularExpression regularExpressionWithPattern:@"/\\*.*?\\*/|//[^\\n]*"
+                    options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+                NSString *shaderCode = [commentRE stringByReplacingMatchesInString:shaderText options:0
+                    range:NSMakeRange(0, shaderText.length) withTemplate:@""];
+                NSRegularExpression *parameterRE = [NSRegularExpression regularExpressionWithPattern:
+                    @"\\b(?:uniform\\s+|static\\s+const\\s+)(?:float[1-4]?|half[1-4]?|int[1-4]?|uint[1-4]?|bool)\\s+[A-Za-z_]\\w*"
+                    options:0 error:nil];
+                gQuantVDetectedParameterCount += [parameterRE numberOfMatchesInString:shaderCode options:0 range:NSMakeRange(0, shaderCode.length)];
+            }
+        } else if ([leaf hasSuffix:@".bin"]) {
+            NSString *dest = [sourceRoot stringByAppendingPathComponent:relative];
+            [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [payload writeToFile:dest options:NSDataWritingAtomic error:nil];
+            const uint8_t *raw = payload.bytes;
+            NSMutableString *printable = [NSMutableString string];
+            NSUInteger run = 0;
+            for (NSUInteger bi = 0; bi <= payload.length; ++bi) {
+                BOOL ok = bi < payload.length && raw[bi] >= 0x20 && raw[bi] <= 0x7e;
+                if (ok) {
+                    if (!run) run = bi;
+                } else {
+                    if (bi - run >= 4) {
+                        NSString *chunk = [[NSString alloc] initWithBytes:raw + run length:bi - run encoding:NSASCIIStringEncoding];
+                        if (chunk) [printable appendFormat:@"%@\n", chunk];
+                    }
+                    run = 0;
+                }
+            }
+            NSString *stringsPath = [sourceRoot stringByAppendingPathComponent:[leaf stringByAppendingString:@".strings.txt"]];
+            [printable writeToFile:stringsPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            if (printable.length && iniAccumulator)
+                [iniAccumulator appendFormat:@"\n\n; Printable strings extracted from %@\n%@\n", relative, printable];
         } else if ([leaf hasSuffix:@".ini"] && iniAccumulator) {
+            NSString *dest = [sourceRoot stringByAppendingPathComponent:relative];
+            [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [payload writeToFile:dest options:NSDataWritingAtomic error:nil];
             NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding]
                 ?: [[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding];
             if (text.length) [iniAccumulator appendFormat:@"\n\n; Imported: %@\n%@\n", relative, text];
@@ -5440,7 +5580,8 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         setupQuantVAuxTextures();
         [self refresh];
         [self save];
-        self.status.text = [NSString stringWithFormat:@"Đã nhập ZIP: %lu LUT + %lu texture + %lu thông số", (unsigned long)lutN, (unsigned long)texN, (unsigned long)settingCount];
+        NSUInteger reportedSettings = MAX(settingCount, gQuantVDetectedParameterCount);
+        self.status.text = [NSString stringWithFormat:@"Đã nhập ZIP: %lu LUT + %lu texture + %lu thông số", (unsigned long)lutN, (unsigned long)texN, (unsigned long)reportedSettings];
         return;
     }
     if ([@[@"cube", @"png"] containsObject:lutExt ?: @""]) {
@@ -5448,6 +5589,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
         NSString *name = url.lastPathComponent.lowercaseString;
         BOOL night = [name containsString:@"dem"] || [name containsString:@"night"];   // tên có "dem" / "night" là LUT đêm
         if (!loadLut(file, lutExt, YES, night)) { self.status.text = @"LUT không đúng định dạng"; return; }
+        gQuantVActive = NO;
         gCfg.lutAmt = 1;
         [self refresh];
         [self save];
