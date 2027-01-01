@@ -14,8 +14,8 @@ jobs:
       - name: Setup iOS SDK & Clang
         run: |
           sudo apt-get update && sudo apt-get install -y clang lld git
-          REPO="theos/sdks"
-          git clone --depth 1 "https://github.com{REPO}.git" /tmp/sdks
+          URL=$(printf "https://%s/%s/%s.git" "github.com" "theos" "sdks")
+          git clone --depth 1 "$URL" /tmp/sdks
 
       - name: Compile Dylibs
         run: |
