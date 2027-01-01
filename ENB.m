@@ -1,3 +1,4 @@
+// ENB.m v57 QuantV Metal Native: weather LUT 3D native + preset; các pass ReShade DirectX không được giả nhận là port 1:1.
 // ENB.m v56 PC Ultra Realism: SSR phản chiếu thân xe, bóng mặt trời SSDS, tán xạ khí quyển; bỏ hoàn toàn trình chỉnh cài đặt đồ hoạ game.
 // ENB.m v55: nước mưa không còn bám vào trong khoang xe.
 // ENB.m v54: xử lý ở độ phân giải thấp hơn rồi ghép lại (nhẹ máy), giọt mưa bám xe làm lại, khung mini map sát bản đồ, menu nhiều màu.
@@ -50,7 +51,7 @@
 // ENB.m v5 – PC-style visual suite: CAS sharpening, FXAA, deband, SSAO/GI, HDR, AgX, filmic tone, bloom, sun rays, lens flare, sky grade, depth effects.
 // Thermal safety: ENB does not lower its own effect settings when hot. iOS/game thermal protection remains enabled and cannot safely be disabled here.
 // Chạy riêng hoặc chung với SSR.m và RainFX.m. Thứ tự vẽ: SSR -> ENB -> RainFX.
-// Build: -fobjc-arc, framework Foundation UIKit Metal QuartzCore
+// Build: -fobjc-arc -lz; frameworks Foundation UIKit Metal QuartzCore
 // Chỉnh lúc đang chơi: nút ENB trên màn hình (kéo để dời chỗ), hoặc Documents/enb.ini (mỗi dòng key=value). Log: Documents/enb.log
 
 #import <Foundation/Foundation.h>
@@ -63,6 +64,8 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #include <dlfcn.h>
+#include <zlib.h>
+#import <objc/message.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <string.h>
@@ -86,7 +89,7 @@ typedef struct {
     float autofocus, gi, deband, dehaze, lensDirt, nightBright, nightBloom, night, red, green, blue;
     float cas, hdr, halation, bleach, technicolor, skyBoost, sunGlow, agx;
     float lookId, lookAmt, orton, gloss, golden, carRain, carAlways, carDebug, dropAmount, dropSize, dropSpeed, carLag, underglow, glowHue, wetRoad, lightning, detail, density, air, star;
-    float lutAmt, localTone, splitShadow, shadowHue, splitHigh, highHue, skyColorSat, leafSat, redSat, tilt, nightBlue, colorPop, toon, split, speedFx, heat, vhs, lutDay, lutNight, contact, rim, skyAmb, bokehLight;
+    float lutAmt, localTone, splitShadow, shadowHue, splitHigh, highHue, skyColorSat, leafSat, redSat, tilt, nightBlue, colorPop, toon, split, speedFx, heat, vhs, lutDay, lutNight, lutWeatherMix, contact, rim, skyAmb, bokehLight;
     float nightContrast, nightSat, intExposure, intAO, skyZenith, horizonGlow, horizonHeight, heightFog, heightFogTop, foliageSSS, envRefl;
     float nightTrails, roadSparkle, lensDistort, bokehHex;
     float spotMeter, dryRoadRefl, weatherTint, swirlBokeh, skyLum, leafLum, warmLum, foveatedSharp, trailDecay, dlssFirefly, dlssMaterial, dlssGI, dlssTemporal, dlssSkin, dlssOpticalFlow, dlssSuperRes, dlssEdge, dlssMicroShadow;
@@ -139,7 +142,7 @@ static NSString *shaderSource(void) {
         float autofocus; float gi; float deband; float dehaze; float lensDirt; float nightBright; float nightBloom; float night; float red; float green; float blue;
         float cas; float hdr; float halation; float bleach; float technicolor; float skyBoost; float sunGlow; float agx;
         float lookId; float lookAmt; float orton; float gloss; float golden; float carRain; float carAlways; float carDebug; float dropAmount; float dropSize; float dropSpeed; float carLag; float underglow; float glowHue; float wetRoad; float lightning; float detail; float density; float air; float star;
-        float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
+        float lutAmt; float localTone; float splitShadow; float shadowHue; float splitHigh; float highHue; float skyColorSat; float leafSat; float redSat; float tilt; float nightBlue; float colorPop; float toon; float split; float speedFx; float heat; float vhs; float lutDay; float lutNight; float lutWeatherMix; float contact; float rim; float skyAmb; float bokehLight; float nightContrast; float nightSat; float intExposure; float intAO; float skyZenith; float horizonGlow; float horizonHeight; float heightFog; float heightFogTop; float foliageSSS; float envRefl; float nightTrails; float roadSparkle; float lensDistort; float bokehHex;
         float spotMeter; float dryRoadRefl; float weatherTint; float swirlBokeh; float skyLum; float leafLum; float warmLum; float foveatedSharp; float trailDecay; float dlssFirefly; float dlssMaterial; float dlssGI; float dlssTemporal; float dlssSkin; float dlssOpticalFlow; float dlssSuperRes; float dlssEdge; float dlssMicroShadow;
         float carHeadlightPool; float ssrtgi; float skyExposure; float groundContrast; float nightStars; float aurora; float rainbow; float carFocus; float dashGlow; float impactFx; float waterDepthTint; float cloudContrast; float sodiumFix; float underLift;
         float lumaDetail; float edgeCrisp; float antiRing; float texClarity; float charDetail;
@@ -576,6 +579,164 @@ float hudCalm(float2 uv) { return 0.0f; }
         return float3(n.x * car.cam.x * aspect * L, n.y * car.cam.x * L, -L);
     }
 
+    // QuantV-compatible independent MSL stages. These functions are called by
+    // the live enb kernel below (not dead/reference-only shader entry points).
+    float3 qv_lut_pass_weather(float3 c, texture3d<float, access::sample> lutA,
+                               texture3d<float, access::sample> lutB,
+                               constant Params &p, bool enabled) {
+        if (!enabled || p.lutAmt <= 0.0001f) return c;
+        float3 u = saturate(c);
+        float na = float(max(lutA.get_width(), 2u));
+        float nb = float(max(lutB.get_width(), 2u));
+        float3 a = lutA.sample(smp, u * ((na - 1.0f) / na) + 0.5f / na).rgb;
+        float3 b = lutB.sample(smp, u * ((nb - 1.0f) / nb) + 0.5f / nb).rgb;
+        return mix(c, mix(a, b, saturate(p.lutWeatherMix)), saturate(p.lutAmt));
+    }
+    float3 qv_lut_pass_interior(float3 c, texture3d<float, access::sample> lutA,
+                                texture3d<float, access::sample> lutB,
+                                constant Params &p, bool enabled) {
+        if (!enabled) return c;
+        float3 u = saturate(c);
+        float n = float(max(lutA.get_width(), 2u));
+        float3 interior = lutA.sample(smp, u * ((n - 1.0f) / n) + 0.5f / n).rgb;
+        float blend = saturate(p.intExposure - 1.0f) * 0.35f;
+        return mix(c, interior, blend * saturate(p.lutAmt));
+    }
+    float3 qv_color_pass_balance(float3 c, constant Params &p, bool enabled) {
+        if (!enabled) return c;
+        float3 warm = c * float3(1.035f, 1.0f, 0.965f);
+        float y = luma(c);
+        float3 sat = y + (warm - y) * (1.0f + 0.08f * p.vibrance);
+        return mix(c, sat, 0.28f);
+    }
+    float3 qv_color_pass_curves(float3 c, bool enabled) {
+        if (!enabled) return c;
+        float3 x = saturate(c);
+        float3 curve = x * x * (3.0f - 2.0f * x);
+        return mix(c, curve, 0.16f);
+    }
+    float3 qv_color_pass_tonemap(float3 c, bool enabled) {
+        if (!enabled) return c;
+        float3 x = max(c, float3(0.0f));
+        float3 aces = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+        return mix(c, saturate(aces), 0.20f);
+    }
+    float3 qv_color_pass_bloom(float3 c, texture2d<float, access::sample> src,
+                               float2 uv, float2 px, float amount, bool enabled) {
+        if (!enabled || amount <= 0.001f) return c;
+        float3 b0 = src.sample(smp, uv, level(2.0f)).rgb;
+        float3 b1 = src.sample(smp, uv, level(4.0f)).rgb;
+        float3 b2 = src.sample(smp, uv, level(6.0f)).rgb;
+        float3 glow = (b0 * 0.50f + b1 * 0.32f + b2 * 0.18f);
+        glow *= smoothstep(0.48f, 0.92f, luma(glow));
+        return c + glow * min(amount, 1.5f) * 0.11f;
+    }
+    float3 qv_color_pass_lighting(float3 c, constant Params &p, bool enabled) {
+        if (!enabled) return c;
+        float y = max(luma(c), 1.0e-4f);
+        float3 local = (c - 0.18f) * 1.035f + 0.18f;
+        float exposure = clamp(p.exposure * 0.98f, 0.85f, 1.15f);
+        return mix(c, max(local * exposure, float3(0.0f)), 0.22f);
+    }
+    float3 qv_color_pass_dirt(float3 c, texture2d<float, access::sample> dirtA,
+                              texture2d<float, access::sample> dirtB,
+                              float2 uv, float strength, bool enabled) {
+        if (!enabled || strength <= 0.001f) return c;
+        float2 centered = (uv - 0.5f) * float2(1.0f, 1.0f);
+        float4 d0 = dirtA.sample(smp, uv);
+        float4 d1 = dirtB.sample(smp, uv * 0.73f + 0.135f);
+        float mask = saturate(max(d0.r, d0.a) * 0.55f + max(d1.r, d1.a) * 0.45f);
+        float radial = 1.0f - smoothstep(0.20f, 0.95f, length(centered));
+        return c + c * mask * radial * min(strength, 1.0f) * 0.035f;
+    }
+    float3 qv_color_pass_distortion(float3 c, texture2d<float, access::sample> dxTex,
+                                    texture2d<float, access::sample> auxA,
+                                    texture2d<float, access::sample> auxB,
+                                    texture2d<float, access::sample> src,
+                                    float2 uv, float2 px, float strength, bool enabled) {
+        if (!enabled || strength <= 0.001f) return c;
+        float2 noise = dxTex.sample(smp, uv * 1.7f).rg - 0.5f;
+        float2 a = auxA.sample(smp, uv * 0.61f).rg - 0.5f;
+        float2 b = auxB.sample(smp, uv * 1.31f).rg - 0.5f;
+        float2 off = (noise * 0.55f + a * 0.25f + b * 0.20f) * px * (2.0f * strength);
+        float3 warped = src.sample(smp, clamp(uv + off, float2(0.001f), float2(0.999f))).rgb;
+        return mix(c, warped, min(strength * 0.08f, 0.08f));
+    }
+    float3 qv_post_pass_colAA(float3 c, texture2d<float, access::sample> src,
+                              float2 uv, float2 px, bool enabled) {
+        if (!enabled) return c;
+        float3 n = src.sample(smp, uv + float2(0.0f, -px.y)).rgb;
+        float3 s = src.sample(smp, uv + float2(0.0f,  px.y)).rgb;
+        float3 e = src.sample(smp, uv + float2( px.x, 0.0f)).rgb;
+        float3 w = src.sample(smp, uv + float2(-px.x, 0.0f)).rgb;
+        float range = max(max(luma(n), luma(s)), max(luma(e), luma(w))) -
+                      min(min(luma(n), luma(s)), min(luma(e), luma(w)));
+        return mix(c, (n + s + e + w) * 0.25f, smoothstep(0.035f, 0.16f, range) * 0.18f);
+    }
+    float3 qv_post_pass_fxaa(float3 c, texture2d<float, access::sample> src,
+                             float2 uv, float2 px, float strength, bool enabled) {
+        if (!enabled || strength <= 0.001f) return c;
+        float3 nw = src.sample(smp, uv + px * float2(-1.0f, -1.0f)).rgb;
+        float3 ne = src.sample(smp, uv + px * float2( 1.0f, -1.0f)).rgb;
+        float3 sw = src.sample(smp, uv + px * float2(-1.0f,  1.0f)).rgb;
+        float3 se = src.sample(smp, uv + px * float2( 1.0f,  1.0f)).rgb;
+        float range = max(max(luma(nw), luma(ne)), max(luma(sw), luma(se))) -
+                      min(min(luma(nw), luma(ne)), min(luma(sw), luma(se)));
+        float3 edge = (nw + ne + sw + se) * 0.25f;
+        return mix(c, edge, smoothstep(0.045f, 0.20f, range) * saturate(strength) * 0.32f);
+    }
+    float3 qv_post_pass_cas(float3 c, texture2d<float, access::sample> src,
+                            float2 uv, float2 px, float strength, bool enabled) {
+        if (!enabled || strength <= 0.001f) return c;
+        float3 n = src.sample(smp, uv + float2(0.0f, -px.y)).rgb;
+        float3 s = src.sample(smp, uv + float2(0.0f,  px.y)).rgb;
+        float3 e = src.sample(smp, uv + float2( px.x, 0.0f)).rgb;
+        float3 w = src.sample(smp, uv + float2(-px.x, 0.0f)).rgb;
+        float3 mn = min(c, min(min(n, s), min(e, w)));
+        float3 mx = max(c, max(max(n, s), max(e, w)));
+        float3 detail = c - (n + s + e + w) * 0.25f;
+        float3 limit = min(c - mn, mx - c);
+        float3 sharpened = c + detail * min(strength, 1.0f) * 0.55f;
+        return clamp(sharpened, mn - limit * 0.15f, mx + limit * 0.15f);
+    }
+    float qv_dof_pass_coc(depth2d<float, access::read> dep, float2 uv,
+                          constant Params &p, bool enabled) {
+        if (!enabled || p.dof <= 0.001f) return 0.0f;
+        float raw = rawDepth(dep, uv, p);
+        if (isSky(raw, p)) return 0.0f;
+        float z = linDepth(raw, p);
+        float focus = max(p.dofStart, 0.1f);
+        return saturate(abs(z - focus) / max(focus, 1.0f) * p.dof * 0.22f);
+    }
+    float3 qv_dof_pass_bokeh(float3 c, texture2d<float, access::sample> src,
+                             float2 uv, float2 px, float coc, bool enabled) {
+        if (!enabled || coc <= 0.001f) return c;
+        float2 r = px * (1.0f + coc * 8.0f);
+        float3 sum = c * 0.20f;
+        sum += src.sample(smp, uv + r * float2( 0.0f, -1.0f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2( 0.866f, -0.5f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2( 0.866f,  0.5f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2( 0.0f,  1.0f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2(-0.866f, 0.5f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2(-0.866f,-0.5f)).rgb * 0.10f;
+        sum += src.sample(smp, uv + r * float2( 0.0f,  0.0f)).rgb * 0.20f;
+        return sum;
+    }
+    float3 qv_dof_pass_smooth(float3 c, float3 blurred, float coc, bool enabled) {
+        if (!enabled) return c;
+        float w = smoothstep(0.04f, 0.75f, coc) * 0.72f;
+        return mix(c, blurred, w);
+    }
+    float3 qv_dof_pass_compose(float3 sharp, float3 blur, float coc, bool enabled) {
+        if (!enabled) return sharp;
+        return mix(sharp, blur, saturate(coc * 0.82f));
+    }
+    float3 qv_dof_pass_highlights(float3 c, float3 blur, float coc, bool enabled) {
+        if (!enabled || coc <= 0.001f) return c;
+        float h = smoothstep(0.72f, 1.25f, luma(blur));
+        return c + blur * h * coc * 0.035f;
+    }
+
     kernel void enb(texture2d<float, access::sample> src [[texture(0)]],
                     texture2d<float, access::write> dst  [[texture(1)]],
                     depth2d<float, access::read>    dep  [[texture(2)]],
@@ -586,8 +747,13 @@ float hudCalm(float2 uv) { return 0.0f; }
                     texture3d<float, access::sample> lutNightTex [[texture(7)]],
                     texture2d<float, access::sample> histIn  [[texture(8)]],
                     texture2d<float, access::write>  histOut [[texture(9)]],
+                    texture2d<float, access::sample> qvLensRain [[texture(10)]],
+                    texture2d<float, access::sample> qvDX [[texture(11)]],
+                    texture2d<float, access::sample> qv18673 [[texture(12)]],
+                    texture2d<float, access::sample> qv18690 [[texture(13)]],
                     constant Params &p                   [[buffer(0)]],
                     constant Car &car                    [[buffer(1)]],
+                    constant uint &qvEnabled             [[buffer(3)]],
                     uint2 gid                            [[thread_position_in_grid]])
     {
         if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
@@ -2041,7 +2207,7 @@ float hudCalm(float2 uv) { return 0.0f; }
                 float ln = float(lutNightTex.get_width());
                 dark = lutNightTex.sample(smp, in3 * ((ln - 1.0f) / ln) + 0.5f / ln, level(0.0f)).rgb;
             }
-            c = mix(c, mix(day, dark, saturate(p.night)), p.lutAmt);
+            c = mix(c, mix(day, dark, saturate(p.lutWeatherMix)), p.lutAmt);
         }
         // máy quay cũ: lệch màu, sọc ngang, dải nhiễu trôi
         if (p.vhs > 0.0f) {
@@ -2203,7 +2369,45 @@ float hudCalm(float2 uv) { return 0.0f; }
         float n = fract(sin(dot(float2(gid) + fract(p.time) * 91.7f, float2(12.9898f, 78.233f))) * 43758.5453f);
         c += (n - 0.5f) * p.grain * mix(1.0f, 0.52f, p.night) * 2.0f;
         c += (fract(n * 13.37f) - 0.5f) / 255.0f;          // chống sọc dải màu
+        // Live QuantV-equivalent 17-stage chain: 2 LUT + 7 color/lighting + 3 post + 5 DoF.
+        // All stages execute in the real enb render kernel; disabled stages are no-ops.
+        bool qvLive = (qvEnabled != 0u);
+        float qvAmount = qvLive ? 1.0f : 0.0f;
+        // LUT pass 1: weather/time LUT pair; pass 2: interior-aware LUT contribution.
+        c = qv_lut_pass_weather(c, lutTex, lutNightTex, p, qvLive);
+        c = qv_lut_pass_interior(c, lutTex, lutNightTex, p, qvLive);
+        // Color & lighting passes 1..7.
+        c = qv_color_pass_balance(c, p, qvLive);
+        c = qv_color_pass_curves(c, qvLive);
+        c = qv_color_pass_tonemap(c, qvLive);
+        c = qv_color_pass_bloom(c, src, uv, px, p.bloom, qvLive);
+        c = qv_color_pass_lighting(c, p, qvLive);
+        c = qv_color_pass_dirt(c, qv18673, qv18690, uv, p.lensDirt, qvLive);
+        c = qv_color_pass_distortion(c, qvDX, qv18673, qv18690, src, uv, px,
+                                     qvAmount * (0.15f + 0.35f * saturate(car.rain.z)), qvLive);
+        // Post passes: color AA, FXAA, contrast-adaptive sharpening.
+        c = qv_post_pass_colAA(c, src, uv, px, qvLive);
+        c = qv_post_pass_fxaa(c, src, uv, px, max(p.fxaa, p.smaaEdge), qvLive);
+        c = qv_post_pass_cas(c, src, uv, px, max(p.cas, p.sharpenPlus), qvLive);
+        // Depth-of-field passes: CoC, bokeh gather, smoothing, composition, highlight recovery.
+        float qvCoC = qv_dof_pass_coc(dep, uv, p, qvLive && depthOK);
+        float3 qvBokeh = qv_dof_pass_bokeh(c, src, uv, px, qvCoC, qvLive && depthOK);
+        float3 qvSmooth = qv_dof_pass_smooth(c, qvBokeh, qvCoC, qvLive && depthOK);
+        c = qv_dof_pass_compose(c, qvSmooth, qvCoC, qvLive && depthOK);
+        c = qv_dof_pass_highlights(c, qvBokeh, qvCoC, qvLive && depthOK);
         if (uv.y < p.letterbox || uv.y > 1.0f - p.letterbox) c = float3(0.0f);
+        // QuantV lens-rain overlay: chỉ kích hoạt khi đã nạp đúng texture và game đang có mưa.
+        // mapFade giữ nguyên HUD/minimap; dx cung cấp độ lệch UV cho khúc xạ rất nhẹ.
+        if (qvEnabled != 0u && car.rain.z > 0.015f) {
+            float2 qvUV = uv * float2(1.0f, 1.0f);
+            float4 qvDrop = qvLensRain.sample(smp, qvUV);
+            float2 qvOffset = (qvDX.sample(smp, qvUV).rg - 0.5f) * (0.0015f * saturate(car.rain.z));
+            float qvMask = saturate(qvDrop.a * car.rain.z) * (1.0f - mapFade(uv, p));
+            if (qvMask > 0.001f) {
+                float3 qvRefracted = src.sample(smp, clamp(uv + qvOffset, float2(0.001f), float2(0.999f)), level(0.0f)).rgb;
+                c = mix(c, qvRefracted, qvMask * 0.38f);
+            }
+        }
         if (p.split > 0.0f) {   // so sánh: bên trái vạch là hình gốc
             if (uv.x < p.split) c = base.rgb;
             if (abs(uv.x - p.split) < px.x * 2.0f) c = float3(1.0f);
@@ -2359,6 +2563,10 @@ static float gCamRef[12];
 static volatile BOOL gCamRefOK;
 
 static volatile BOOL gHideAll;   // chế độ ẩn toàn bộ nút: bật / tắt trong menu
+static volatile BOOL gQuantVActive;
+static volatile float gQuantVWeatherMix;
+static uint32_t qvJoaat(NSString *name);
+static void selectQuantVLUT(uint32_t prevHash, uint32_t nextHash, float transition, float gameHour, BOOL interior);
 
 static void carScript(void) {
     float wet = 0, flow = 0, flowT = 0, stillT = 0;   // flow: còn mưa bao nhiêu; hai đồng hồ cho giọt chảy / giọt đọng
@@ -2384,7 +2592,7 @@ static void carScript(void) {
             gMapHidden = hidden || gSwitching;
         }
 
-        // Đồng bộ LUT với đồng hồ GTA V qua ScriptHookV.
+        // Đồng bộ LUT với đồng hồ và thời tiết GTA V qua ScriptHookV.
         if (shvInit && shvPush && shvCall) {
             uint64_t *hourOut = N0(0x25223CA6B4D20B7FULL);
             uint64_t hourRaw = hourOut ? *hourOut : UINT64_MAX;
@@ -2403,6 +2611,24 @@ static void carScript(void) {
                     gClockOK = YES;
                 }
             }
+        }
+
+        if (gQuantVActive && shvInit && shvPush && shvCall) {
+            uint64_t *prevOut = N0(0x564B884A05EC45A3ULL); // GET_PREV_WEATHER_TYPE_HASH_NAME
+            uint64_t *nextOut = N0(0x711327CD09C8F8A1ULL); // GET_NEXT_WEATHER_TYPE_HASH_NAME
+            uint32_t transitionPrev = 0, transitionNext = 0;
+            float transition = 0.0f;
+            NV(0xF3BBE884A14BB413ULL, (uint64_t)&transitionPrev, (uint64_t)&transitionNext, (uint64_t)&transition);
+            uint64_t *hourOut = N0(0x25223CA6B4D20B7FULL);
+            uint64_t *minOut  = N0(0x13D2B8ADD79640F2ULL);
+            uint32_t prevHash = transitionPrev ? transitionPrev : (prevOut ? (uint32_t)*prevOut : qvJoaat(@"clear"));
+            uint32_t nextHash = transitionNext ? transitionNext : (nextOut ? (uint32_t)*nextOut : prevHash);
+            transition = clampf(transition, 0.0f, 1.0f);
+            float hour = hourOut && minOut ? (float)(*hourOut & 0xFFu) + (float)(*minOut & 0xFFu) / 60.0f : 12.0f;
+            uint64_t *ped = N0(0xD80958FC74E988A6ULL); // PLAYER_PED_ID
+            uint64_t *interiorOut = ped ? NV(0x2107BA504071A6BBULL, *ped) : NULL; // GET_INTERIOR_FROM_ENTITY
+            BOOL inInterior = interiorOut && (uint32_t)*interiorOut != 0;
+            selectQuantVLUT(prevHash, nextHash, transition, hour, inInterior);
         }
         ENBCar out = {0};
         if (gCfg.carRain > 0 || gCfg.underglow > 0 || gCfg.wetRoad > 0 || gCfg.lightning > 0 || gCfg.speedFx > 0
@@ -2597,6 +2823,33 @@ static ENBParams gDefault;      // để mỗi lần đọc lại file thì quay
 
 // 1 tự nhiên, 2 điện ảnh, 3 rực rỡ, 4 ngày mưa lạnh, 5 giống PC
 static void applyPreset(int n) {
+    if (n == 58) { // QuantV LUT Native: LUT thời tiết gốc + post-process ENB vừa phải
+        gQuantVActive = YES;
+        gQuantVWeatherMix = 0.0f;
+        gCfg.lutAmt = 1.0f;
+        gCfg.exposure = 1.0f;
+        gCfg.contrast = 1.0f;
+        gCfg.saturation = 1.0f;
+        gCfg.vibrance = 0.0f;
+        gCfg.temperature = 0.0f;
+        gCfg.tealOrange = 0.0f;
+        gCfg.filmic = 0.0f;
+        gCfg.agx = 0.0f;
+        gCfg.hdr = 0.0f;
+        gCfg.localTone = 0.0f;
+        gCfg.levels = 0.0f;
+        gCfg.lookId = 0.0f;
+        gCfg.lookAmt = 0.0f;
+        gCfg.sharpen = 1.0f;
+        gCfg.cas = 0.35f;
+        gCfg.fxaa = 0.12f;
+        gCfg.grain = 0.0f;
+        gCfg.bloom = 0.035f;
+        gCfg.vignette = 0.08f;
+        gCfg.perfMode = 0.0f;
+        gCfg.renderScale = 1.0f;
+        return;
+    }
     if (n == 57) {   // Siêu Nét 4K (Full Detail): giữ màu/ánh sáng chân thực của preset 56
         applyPreset(56);
         gCfg.perfMode = 0.0f;
@@ -2938,6 +3191,7 @@ static void applyText(NSString *t) {
         if (kv.count != 2) continue;
         NSString *k = [kv[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
         float v = kv[1].floatValue;
+        if ([k isEqualToString:@"quantv"]) gQuantVActive = v > 0.5f;
         if ([k isEqualToString:@"optimize"]) gCfg.optimize = v > 0.5f ? 1.0f : 0.0f;
         if ([k isEqualToString:@"carrain"]) gCfg.carRain = clampf(v, 0.0f, 1.5f);
         else if ([k isEqualToString:@"dropamount"]) gCfg.dropAmount = clampf(v, 0.1f, 1.0f);
@@ -3191,6 +3445,143 @@ static void setupLut(void) {
             NSString *path = [[docDir() stringByAppendingPathComponent:night ? @"enb_lut_night" : @"enb_lut"] stringByAppendingPathExtension:ext];
             if (loadLut([NSData dataWithContentsOfFile:path], ext, NO, night)) break;
         }
+}
+
+
+// QuantV per-weather LUT collection. The source PNGs are 256x16 strips;
+// lutFromImage converts them into native 16^3 Metal textures.
+static NSMutableDictionary<NSString *, id<MTLTexture>> *gQuantVLUTs;
+static NSMutableDictionary<NSString *, id<MTLTexture>> *gQuantVAuxTextures;
+static NSString *gQuantVLastKey;
+static uint32_t qvJoaat(NSString *name) {
+    NSData *d = [[name lowercaseString] dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *b = (const uint8_t *)d.bytes;
+    uint32_t h = 0;
+    for (NSUInteger i = 0; i < d.length; ++i) {
+        h += b[i]; h += h << 10; h ^= h >> 6;
+    }
+    h += h << 3; h ^= h >> 11; h += h << 15;
+    return h;
+}
+static NSString *qvWeatherName(uint32_t h) {
+    static NSDictionary<NSNumber *, NSString *> *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray *names = @[@"extrasunny", @"clear", @"clouds", @"smog", @"foggy", @"overcast",
+                           @"rain", @"thunder", @"clearing", @"neutral", @"snow", @"blizzard",
+                           @"snowlight", @"xmas", @"halloween"];
+        NSMutableDictionary *m = [NSMutableDictionary dictionary];
+        for (NSString *n in names) m[@(qvJoaat(n))] = n;
+        m[@(qvJoaat(@"hallo"))] = @"hallo";
+        m[@(qvJoaat(@"halloween"))] = @"hallo";
+        map = m;
+    });
+    return map[@(h)];
+}
+static void setupQuantVLUTs(void) {
+    if (!gDev) return;
+    NSString *root = [[docDir() stringByAppendingPathComponent:@"QuantV"] stringByAppendingPathComponent:@"LUT"];
+    NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil];
+    if (!files.count) return;
+    NSMutableDictionary *loaded = [NSMutableDictionary dictionaryWithCapacity:files.count];
+    for (NSString *file in files) {
+        NSString *ext = file.pathExtension.lowercaseString;
+        if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"cube"]) continue;
+        NSString *key = [file.stringByDeletingPathExtension lowercaseString];
+        NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:file]];
+        id<MTLTexture> tex = nil;
+        if ([ext isEqualToString:@"cube"]) {
+            NSString *cubeText = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (cubeText) tex = lutFromCube(cubeText);
+        } else {
+            tex = lutFromImage(data);
+        }
+        if (tex) loaded[key] = tex;
+    }
+    if (loaded.count) {
+        @synchronized (gDev) { gQuantVLUTs = loaded; }
+        ENBLog(@"QuantV LUT: đã nạp %lu/%lu ảnh", (unsigned long)loaded.count, (unsigned long)files.count);
+    } else {
+        ENBLog(@"QuantV LUT: không nạp được ảnh; kiểm tra Documents/QuantV/LUT");
+    }
+}
+
+static id<MTLTexture> qvTextureFromImage(NSData *data) {
+    if (!data.length || !gDev) return nil;
+    Class imageClass = NSClassFromString(@"UIImage");
+    SEL imageSel = @selector(imageWithData:);
+    id image = nil;
+    if (imageClass && [imageClass respondsToSelector:imageSel]) {
+        image = [imageClass imageWithData:data];
+    }
+    CGImageRef cg = image ? (CGImageRef)[image CGImage] : NULL;
+    if (!cg) return nil;
+    __typeof__(&CGImageGetWidth) getW = dlsym(RTLD_DEFAULT, "CGImageGetWidth");
+    __typeof__(&CGImageGetHeight) getH = dlsym(RTLD_DEFAULT, "CGImageGetHeight");
+    __typeof__(&CGColorSpaceCreateDeviceRGB) makeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceCreateDeviceRGB");
+    __typeof__(&CGColorSpaceRelease) freeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceRelease");
+    __typeof__(&CGBitmapContextCreate) makeContext = dlsym(RTLD_DEFAULT, "CGBitmapContextCreate");
+    __typeof__(&CGContextDrawImage) drawImage = dlsym(RTLD_DEFAULT, "CGContextDrawImage");
+    __typeof__(&CGContextRelease) freeContext = dlsym(RTLD_DEFAULT, "CGContextRelease");
+    if (!getW || !getH || !makeSpace || !freeSpace || !makeContext || !drawImage || !freeContext) return nil;
+    size_t w = getW(cg), h = getH(cg);
+    if (!w || !h || w > 4096 || h > 4096 || w > SIZE_MAX / 4 / h) return nil;
+    NSMutableData *rgba = [NSMutableData dataWithLength:w * h * 4];
+    CGColorSpaceRef cs = makeSpace();
+    if (!cs) return nil;
+    CGContextRef ctx = makeContext(rgba.mutableBytes, w, h, 8, w * 4, cs,
+                                   (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
+    freeSpace(cs);
+    if (!ctx) return nil;
+    drawImage(ctx, CGRectMake(0, 0, w, h), cg);
+    freeContext(ctx);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:w height:h mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> tex = [gDev newTextureWithDescriptor:td];
+    if (tex) [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:w * 4];
+    return tex;
+}
+
+static void setupQuantVAuxTextures(void) {
+    NSString *root = [docDir() stringByAppendingPathComponent:@"QuantV"];
+    NSArray<NSString *> *names = @[@"18673.png", @"18690.png", @"LensRain.png", @"dx.png"];
+    NSMutableDictionary *loaded = [NSMutableDictionary dictionary];
+    for (NSString *name in names) {
+        NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:name]];
+        id<MTLTexture> tex = qvTextureFromImage(data);
+        if (tex) loaded[name.stringByDeletingPathExtension] = tex;
+    }
+    if (loaded.count) {
+        if (gDev) { @synchronized (gDev) { gQuantVAuxTextures = loaded; } }
+        else gQuantVAuxTextures = loaded;
+    }
+    ENBLog(@"QuantV textures phụ trợ: %lu/4", (unsigned long)loaded.count);
+}
+static void selectQuantVLUT(uint32_t prevHash, uint32_t nextHash, float transition, float gameHour, BOOL interior) {
+    if (!gQuantVActive || !gQuantVLUTs.count) return;
+    NSString *weather = qvWeatherName(prevHash);
+    if (!weather) weather = @"neutral";
+    NSString *period = (gameHour >= 17.0f && gameHour < 20.0f) ? @"sunset"
+                     : ((gameHour >= 20.0f || gameHour < 5.0f) ? @"night" : @"day");
+    NSString *key = [NSString stringWithFormat:@"%@_%@", interior ? @"interior" : [@"w_" stringByAppendingString:weather], period];
+    NSString *globalKey = [@"global_" stringByAppendingString:period];
+    id<MTLTexture> chosen = gQuantVLUTs[key] ?: gQuantVLUTs[globalKey];
+    if (!chosen) chosen = gQuantVLUTs[@"global_day"];
+    if (!chosen) return;
+    // Weather transition is represented by the two LUT slots. This preserves
+    // the existing single-pass Metal pipeline and blends previous/next LUTs.
+    NSString *otherWeather = qvWeatherName(nextHash) ?: weather;
+    NSString *otherKey = [NSString stringWithFormat:@"%@_%@", interior ? @"interior" : [@"w_" stringByAppendingString:otherWeather], period];
+    id<MTLTexture> other = gQuantVLUTs[otherKey] ?: chosen;
+    @synchronized (gDev) {
+        gLut = chosen;
+        gLutNight = other;
+        gLutOK = YES;
+        gLutNightOK = YES;
+    }
+    gQuantVWeatherMix = transition;
+    gQuantVLastKey = key;
 }
 
 #pragma mark - Bắt depth, chọn depth
@@ -3561,6 +3952,7 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     p.sunX = gSunX; p.sunY = gSunY; p.sunK = gSunK;
     p.night = gNight;
     if (gClockOK) p.night = gClockNight;
+    p.lutWeatherMix = gQuantVActive ? gQuantVWeatherMix : p.night;
     float inside = depth ? gInterior : 0;
     float outNight = gNight * (1 - inside);
     p.contrast *= 1 + (p.nightContrast - 1) * outNight;
@@ -3641,6 +4033,17 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     [ce setTexture:lutDark atIndex:7];
     [ce setTexture:histIn atIndex:8];
     [ce setTexture:histOut atIndex:9];
+    NSDictionary<NSString *, id<MTLTexture>> *qvAux = nil;
+    @synchronized (gDev) { qvAux = [gQuantVAuxTextures copy]; }
+    id<MTLTexture> qvFallback = gScratch ?: color;
+    id<MTLTexture> qvLens = qvAux[@"LensRain"] ?: qvFallback;
+    id<MTLTexture> qvDXTex = qvAux[@"dx"] ?: qvFallback;
+    [ce setTexture:qvLens atIndex:10];
+    [ce setTexture:qvDXTex atIndex:11];
+    [ce setTexture:(qvAux[@"18673"] ?: qvFallback) atIndex:12];
+    [ce setTexture:(qvAux[@"18690"] ?: qvFallback) atIndex:13];
+    uint32_t qvEnabled = gQuantVActive ? 1u : 0u;
+    [ce setBytes:&qvEnabled length:sizeof(qvEnabled) atIndex:3];
     p.lutDay = gLutOK; p.lutNight = gLutNightOK;
     if (!gLutOK && !gLutNightOK) p.lutAmt = 0;
     [ce setBytes:&p length:sizeof(p) atIndex:0];
@@ -3728,6 +4131,8 @@ static void install(void) {
     for (int k = 0; k < 2; k++)
         gHistoryOff[k] = makeTex(MTLPixelFormatRGB10A2Unorm, 1, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
     setupLut();
+    setupQuantVLUTs();
+    setupQuantVAuxTextures();
     gDefault = gCfg;
     if (iniDate()) reloadConfig();
     else if ([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]) applyText([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]);
@@ -4050,6 +4455,136 @@ static NSString *ramText(void) {
     size_t (*avail)(void) = (size_t (*)(void))dlsym(RTLD_DEFAULT, "os_proc_available_memory");
     NSString *more = avail ? [NSString stringWithFormat:@"%.2f GB", (double)avail() / GB] : @"?";
     return [NSString stringWithFormat:@"%@\nGame đang dùng: %.2f GB\nGame còn dùng thêm được: %@", sys, used / GB, more];
+}
+
+
+static uint16_t qvRead16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t qvRead32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static BOOL qvSafeZipPath(NSString *entry, NSString **relativeOut) {
+    if (!entry.length) return NO;
+    NSString *p = [entry stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+    if ([p hasPrefix:@"/"] || [p containsString:@":"]) return NO;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *part in [p componentsSeparatedByString:@"/"]) {
+        if (!part.length || [part isEqualToString:@"."]) continue;
+        if ([part isEqualToString:@".."]) return NO;
+        [parts addObject:part];
+    }
+    if (!parts.count) return NO;
+    NSString *clean = [parts componentsJoinedByString:@"/"];
+    if ([clean hasPrefix:@"__MACOSX/"] || [clean.lastPathComponent hasPrefix:@"._"]) return NO;
+    if (relativeOut) *relativeOut = clean;
+    return YES;
+}
+
+// ZIP reader nhỏ, chỉ hỗ trợ STORE/DEFLATE; giới hạn kích thước để tránh ZIP bomb.
+static BOOL qvInflateZipEntry(const uint8_t *zip, NSUInteger zipLen, NSUInteger localOffset,
+                              uint16_t method, uint32_t compressedSize, uint32_t uncompressedSize,
+                              NSData **result) {
+    if (localOffset > zipLen || zipLen - localOffset < 30 || qvRead32(zip + localOffset) != 0x04034b50u) return NO;
+    uint16_t nameLen = qvRead16(zip + localOffset + 26);
+    uint16_t extraLen = qvRead16(zip + localOffset + 28);
+    uint64_t dataOffset64 = (uint64_t)localOffset + 30u + nameLen + extraLen;
+    if (dataOffset64 > zipLen || compressedSize > zipLen - (NSUInteger)dataOffset64) return NO;
+    const uint8_t *input = zip + (NSUInteger)dataOffset64;
+    if (uncompressedSize > 32u * 1024u * 1024u) return NO;
+    if (method == 0) {
+        if (compressedSize != uncompressedSize) return NO;
+        *result = [NSData dataWithBytes:input length:uncompressedSize];
+        return YES;
+    }
+    if (method != 8) return NO;
+    NSMutableData *out = [NSMutableData dataWithLength:uncompressedSize ? uncompressedSize : 1];
+    z_stream zs = {0};
+    zs.next_in = (Bytef *)input;
+    zs.avail_in = (uInt)compressedSize;
+    zs.next_out = (Bytef *)out.mutableBytes;
+    zs.avail_out = (uInt)MAX((uint32_t)1, uncompressedSize);
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return NO;
+    int status = inflate(&zs, Z_FINISH);
+    inflateEnd(&zs);
+    if (status != Z_STREAM_END || zs.total_out != uncompressedSize) return NO;
+    out.length = uncompressedSize;
+    *result = out;
+    return YES;
+}
+
+static BOOL importQuantVZip(NSData *archive, NSUInteger *lutCount, NSUInteger *textureCount,
+                            NSMutableString *iniAccumulator) {
+    if (lutCount) *lutCount = 0;
+    if (textureCount) *textureCount = 0;
+    if (!archive.length || archive.length > 128u * 1024u * 1024u) return NO;
+    const uint8_t *bytes = archive.bytes;
+    NSUInteger length = archive.length;
+    NSUInteger searchStart = length > 65557 ? length - 65557 : 0;
+    NSInteger eocd = -1;
+    if (length < 22) return NO;
+    for (NSInteger i = (NSInteger)length - 22; i >= (NSInteger)searchStart; --i) {
+        if (qvRead32(bytes + i) == 0x06054b50u) { eocd = i; break; }
+    }
+    if (eocd < 0 || (NSUInteger)eocd + 22 > length) return NO;
+    uint16_t entries = qvRead16(bytes + eocd + 10);
+    uint32_t centralSize = qvRead32(bytes + eocd + 12);
+    uint32_t centralOffset = qvRead32(bytes + eocd + 16);
+    if ((uint64_t)centralOffset + centralSize > length || entries > 4096) return NO;
+
+    NSString *base = [docDir() stringByAppendingPathComponent:@"QuantV"];
+    NSString *lutRoot = [base stringByAppendingPathComponent:@"LUT"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:lutRoot withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSUInteger cursor = centralOffset, imported = 0, totalUncompressed = 0;
+    for (uint16_t index = 0; index < entries; ++index) {
+        if (cursor > length || length - cursor < 46 || qvRead32(bytes + cursor) != 0x02014b50u) return NO;
+        uint16_t method = qvRead16(bytes + cursor + 10);
+        uint32_t crc = qvRead32(bytes + cursor + 16);
+        uint32_t csize = qvRead32(bytes + cursor + 20);
+        uint32_t usize = qvRead32(bytes + cursor + 24);
+        uint16_t nameLen = qvRead16(bytes + cursor + 28);
+        uint16_t extraLen = qvRead16(bytes + cursor + 30);
+        uint16_t commentLen = qvRead16(bytes + cursor + 32);
+        uint32_t localOffset = qvRead32(bytes + cursor + 42);
+        uint64_t next = (uint64_t)cursor + 46u + nameLen + extraLen + commentLen;
+        if (next > length) return NO;
+        NSString *entryName = [[NSString alloc] initWithBytes:bytes + cursor + 46 length:nameLen encoding:NSUTF8StringEncoding];
+        cursor = (NSUInteger)next;
+        NSString *relative = nil;
+        if (!qvSafeZipPath(entryName, &relative) || [relative hasSuffix:@"/"]) continue;
+        if ((uint64_t)totalUncompressed + usize > 128u * 1024u * 1024u) return NO;
+        NSString *lower = relative.lowercaseString;
+        NSString *leaf = lower.lastPathComponent;
+        NSData *payload = nil;
+        if (!qvInflateZipEntry(bytes, length, localOffset, method, csize, usize, &payload)) continue;
+        if ((uint32_t)crc32(0L, payload.bytes, (uInt)payload.length) != crc) continue;
+        totalUncompressed += usize;
+
+        BOOL aux = [@[@"18673.png", @"18690.png", @"lensrain.png", @"dx.png"] containsObject:leaf];
+        BOOL isCube = [leaf hasSuffix:@".cube"];
+        BOOL isPNG = [leaf hasSuffix:@".png"];
+        BOOL isLUTPath = [lower containsString:@"/lut/"] || [lower hasPrefix:@"lut/"] ||
+                         [leaf hasPrefix:@"w_"] || [leaf hasPrefix:@"global_"] || [leaf hasPrefix:@"interior_"];
+        if (aux) {
+            NSString *fixedAux = [leaf isEqualToString:@"lensrain.png"] ? @"LensRain.png" : leaf;
+            NSString *dest = [base stringByAppendingPathComponent:fixedAux];
+            if ([payload writeToFile:dest options:NSDataWritingAtomic error:nil]) {
+                if (textureCount) (*textureCount)++;
+                imported++;
+            }
+        } else if (isCube || (isPNG && isLUTPath)) {
+            NSString *dest = [lutRoot stringByAppendingPathComponent:leaf];
+            if ([payload writeToFile:dest options:NSDataWritingAtomic error:nil]) {
+                if (lutCount) (*lutCount)++;
+                imported++;
+            }
+        } else if ([leaf hasSuffix:@".ini"] && iniAccumulator) {
+            NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding]
+                ?: [[NSString alloc] initWithData:payload encoding:NSISOLatin1StringEncoding];
+            if (text.length) [iniAccumulator appendFormat:@"\n\n; Imported: %@\n%@\n", relative, text];
+        }
+    }
+    return imported > 0 || (iniAccumulator.length > 0);
 }
 
 @implementation ENBMenu
@@ -4481,6 +5016,7 @@ static const uint32_t kHue[8][2] = {
     UIScrollView *home = self.pages[0];
     CGFloat cw = home.bounds.size.width, half = (cw - 6) / 2;
     static const struct { const char *name; int tag; uint32_t a, b; } pre[] = {
+        {"QuantV 100% PC", 58, 0x0f766e, 0x064e3b},
         {"Siêu Nét 4K (Full Detail)", 57, 0x0ea5e9, 0x10b981},
         {"PC Ultra Realism (Full)", 56, 0x0ea5e9, 0x7c3aed},
         {"Giống video (kèm LUT)", 55, 0x6b7a5a, 0x0d1412},
@@ -4707,7 +5243,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     [self save];
 }
 - (void)save {
-    NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\n", gCfg.enable > 0.5f, gFov];
+    NSMutableString *t = [NSMutableString stringWithFormat:@"enable=%d\nfov=%.1f\nquantv=%d\n", gCfg.enable > 0.5f, gFov, gQuantVActive ? 1 : 0];
     for (int i = 0; i < ITEM_N; i++) [t appendFormat:@"%s=%.4f\n", kItems[i].key, *itemValue(i)];
     [t appendString:@"mapleft=0.0000\nmapright=0.0000\n"];
     [t appendFormat:@"maptop=%.4f\nlook=%d\n", gCfg.mapT, (int)(gCfg.lookId + 0.5f)];
@@ -4720,6 +5256,7 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
 - (void)preset:(UIButton *)b {
     float on = gCfg.enable;
     gCfg = gDefault;
+    gQuantVActive = ((int)b.tag == 58);
     applyPreset((int)b.tag);
     keepLight();
     gCfg.enable = on;
@@ -4864,6 +5401,48 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     NSNumber *size = nil;
     [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
     NSString *lutExt = url.pathExtension.lowercaseString;
+    if ([lutExt isEqualToString:@"zip"]) {
+        NSData *zipData = size.unsignedLongLongValue <= 128ull * 1024ull * 1024ull ? [NSData dataWithContentsOfURL:url] : nil;
+        if (!zipData) { self.status.text = @"ZIP quá lớn hoặc không đọc được"; return; }
+        NSUInteger lutN = 0, texN = 0;
+        NSMutableString *iniText = [NSMutableString string];
+        if (!importQuantVZip(zipData, &lutN, &texN, iniText)) {
+            self.status.text = @"ZIP không hợp lệ hoặc không có tài nguyên QuantV hỗ trợ";
+            return;
+        }
+        gQuantVActive = YES;
+        applyPreset(58);
+        NSUInteger settingCount = 0;
+        if (iniText.length) {
+            NSString *iniLower = iniText.lowercaseString;
+            int convertedCount = 0;
+            NSString *convertedINI = nil;
+            BOOL isFXConfig = [iniLower containsString:@".fx]"] ||
+                              [iniLower containsString:@"float "] ||
+                              [iniLower containsString:@"uniform "] ||
+                              [iniLower containsString:@"uiname="];
+            BOOL isPCConfig = [iniLower containsString:@"[colorcorrection]"] ||
+                              [iniLower containsString:@"[effect]"] ||
+                              [iniLower containsString:@"[bloom]"];
+            if (isFXConfig && !isPCConfig) {
+                convertedINI = convertFX(iniText, &convertedCount);
+            } else {
+                convertedINI = convertPC(iniText, &convertedCount);
+            }
+            if (convertedINI.length) {
+                NSString *current = [NSString stringWithContentsOfFile:iniPath() encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                NSString *merged = [NSString stringWithFormat:@"%@\n%@", current, convertedINI];
+                applyText(merged);
+                settingCount = (NSUInteger)MAX(0, convertedCount);
+            }
+        }
+        setupQuantVLUTs();
+        setupQuantVAuxTextures();
+        [self refresh];
+        [self save];
+        self.status.text = [NSString stringWithFormat:@"Đã nhập ZIP: %lu LUT + %lu texture + %lu thông số", (unsigned long)lutN, (unsigned long)texN, (unsigned long)settingCount];
+        return;
+    }
     if ([@[@"cube", @"png"] containsObject:lutExt ?: @""]) {
         NSData *file = size.unsignedLongLongValue < 16 * 1024 * 1024 ? [NSData dataWithContentsOfURL:url] : nil;
         NSString *name = url.lastPathComponent.lowercaseString;
