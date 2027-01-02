@@ -451,25 +451,8 @@ float hudCalm(float2 uv) { return 0.0f; }
         bool mapOff = info.y > 0.5f;
         float w = mapOff ? 1.0f : smoothstep(0.0f, 3.0f, length(outside));
         float3 delta = proc.sample(smp, uv, level(0.0f)).rgb - base.sample(smp, uv, level(0.0f)).rgb;
-        // Ô depth quanh mini map bị game ghi đè: không dùng kết quả tính trong ô, mượn phần chỉnh màu
-        // của các điểm ngay ngoài mép trái / phải / trên để không còn lộ khung.
-        if (!mapOff && w > 0.0f && at.x > 172.0f && at.x < 800.0f && at.y > 1006.0f) {
-            float k = 1290.0f;
-            float wide = k * size.x / size.y;
-            float3 dL = float3(0.0f), dR = float3(0.0f), dT = float3(0.0f);
-            for (int i = -3; i <= 3; ++i) {
-                float o = float(i) * 9.0f;
-                float2 qL = float2(166.0f / wide, (at.y + o) / k);
-                float2 qR = float2(806.0f / wide, (at.y + o) / k);
-                float2 qT = float2((at.x + o) / wide, 998.0f / k);
-                dL += proc.sample(smp, qL, level(0.0f)).rgb - base.sample(smp, qL, level(0.0f)).rgb;
-                dR += proc.sample(smp, qR, level(0.0f)).rgb - base.sample(smp, qR, level(0.0f)).rgb;
-                dT += proc.sample(smp, qT, level(0.0f)).rgb - base.sample(smp, qT, level(0.0f)).rgb;
-            }
-            float wl = 1.0f / (at.x - 171.0f), wr = 1.0f / (801.0f - at.x), wt = 1.0f / (at.y - 1005.0f);
-            wl *= wl; wr *= wr; wt *= wt;
-            delta = (dL * wl + dR * wr + dT * wt) / (7.0f * (wl + wr + wt));
-        }
+        // Không nội suy delta từ các cạnh quanh minimap: cách đó tạo mảng chữ nhật
+        // màu loang bên phải/dưới HUD. Vùng minimap giữ ảnh gốc nhờ w = 0 trong mask.
         float3 c = saturate(r.rgb + delta * w);
         if (info.z > 0.001f && w > 0.0f) {   // làm nét trên ảnh gốc đủ điểm ảnh: xử lý ENB ở độ phân giải thấp vẫn không mờ
             uint2 hiP = uint2(dst.get_width() - 1u, dst.get_height() - 1u);
