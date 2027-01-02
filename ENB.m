@@ -2492,6 +2492,7 @@ static volatile float              gSunX = 0.5f, gSunY = 0.2f, gSunK, gExp = 1, 
 static volatile float              gClockNight = 0.0f;
 static volatile BOOL               gClockOK = NO;
 static volatile BOOL               gMapHidden = NO, gSwitching = NO;
+static volatile BOOL               gReloadingAssets = NO;
 
 static __thread __unsafe_unretained id tEnc;
 static __thread int      tSlot;
@@ -3493,18 +3494,20 @@ static void setupQuantVLUTs(void) {
     if (!files.count) return;
     NSMutableDictionary *loaded = [NSMutableDictionary dictionaryWithCapacity:files.count];
     for (NSString *file in files) {
-        NSString *ext = file.pathExtension.lowercaseString;
-        if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"cube"]) continue;
-        NSString *key = [file.stringByDeletingPathExtension lowercaseString];
-        NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:file]];
-        id<MTLTexture> tex = nil;
-        if ([ext isEqualToString:@"cube"]) {
-            NSString *cubeText = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            if (cubeText) tex = lutFromCube(cubeText);
-        } else {
-            tex = lutFromImage(data);
+        @autoreleasepool {
+            NSString *ext = file.pathExtension.lowercaseString;
+            if (![ext isEqualToString:@"png"] && ![ext isEqualToString:@"cube"]) continue;
+            NSString *key = [file.stringByDeletingPathExtension lowercaseString];
+            NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:file]];
+            id<MTLTexture> tex = nil;
+            if ([ext isEqualToString:@"cube"]) {
+                NSString *cubeText = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                if (cubeText) tex = lutFromCube(cubeText);
+            } else {
+                tex = lutFromImage(data);
+            }
+            if (tex) loaded[key] = tex;
         }
-        if (tex) loaded[key] = tex;
     }
     if (loaded.count) {
         @synchronized (gDev) { gQuantVLUTs = loaded; }
@@ -3515,40 +3518,57 @@ static void setupQuantVLUTs(void) {
 }
 
 static id<MTLTexture> qvTextureFromImage(NSData *data) {
-    if (!data.length || !gDev) return nil;
-    Class imageClass = NSClassFromString(@"UIImage");
-    SEL imageSel = @selector(imageWithData:);
-    id image = nil;
-    if (imageClass && [imageClass respondsToSelector:imageSel]) {
-        image = [imageClass imageWithData:data];
+    __block id<MTLTexture> result = nil;
+    @autoreleasepool {
+        if (!data.length || !gDev) return nil;
+        Class imageClass = NSClassFromString(@"UIImage");
+        SEL imageSel = @selector(imageWithData:);
+        id image = nil;
+        if (imageClass && [imageClass respondsToSelector:imageSel]) {
+            image = [imageClass imageWithData:data];
+        }
+        CGImageRef cg = image ? (CGImageRef)[image CGImage] : NULL;
+        if (!cg) return nil;
+        __typeof__(&CGImageGetWidth) getW = dlsym(RTLD_DEFAULT, "CGImageGetWidth");
+        __typeof__(&CGImageGetHeight) getH = dlsym(RTLD_DEFAULT, "CGImageGetHeight");
+        __typeof__(&CGColorSpaceCreateDeviceRGB) makeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceCreateDeviceRGB");
+        __typeof__(&CGColorSpaceRelease) freeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceRelease");
+        __typeof__(&CGBitmapContextCreate) makeContext = dlsym(RTLD_DEFAULT, "CGBitmapContextCreate");
+        __typeof__(&CGContextDrawImage) drawImage = dlsym(RTLD_DEFAULT, "CGContextDrawImage");
+        __typeof__(&CGContextRelease) freeContext = dlsym(RTLD_DEFAULT, "CGContextRelease");
+        if (!getW || !getH || !makeSpace || !freeSpace || !makeContext || !drawImage || !freeContext) return nil;
+        size_t sourceW = getW(cg), sourceH = getH(cg);
+        if (!sourceW || !sourceH || sourceW > 16384 || sourceH > 16384) return nil;
+
+        size_t w = sourceW, h = sourceH;
+        if (w > 1024 || h > 1024) {
+            double scale = fmin(1024.0 / (double)w, 1024.0 / (double)h);
+            w = MAX((size_t)1, (size_t)floor((double)w * scale));
+            h = MAX((size_t)1, (size_t)floor((double)h * scale));
+        }
+        if (w > SIZE_MAX / 4 / h) return nil;
+        NSMutableData *rgba = [NSMutableData dataWithLength:w * h * 4];
+        CGColorSpaceRef cs = makeSpace();
+        if (!cs) return nil;
+        CGContextRef ctx = makeContext(rgba.mutableBytes, w, h, 8, w * 4, cs,
+                                       (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
+        freeSpace(cs);
+        if (!ctx) return nil;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        drawImage(ctx, CGRectMake(0, 0, w, h), cg);
+        freeContext(ctx);
+
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                       width:w height:h mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = [gDev newTextureWithDescriptor:td];
+        if (tex) {
+            [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0
+                     withBytes:rgba.bytes bytesPerRow:w * 4];
+            result = tex;
+        }
     }
-    CGImageRef cg = image ? (CGImageRef)[image CGImage] : NULL;
-    if (!cg) return nil;
-    __typeof__(&CGImageGetWidth) getW = dlsym(RTLD_DEFAULT, "CGImageGetWidth");
-    __typeof__(&CGImageGetHeight) getH = dlsym(RTLD_DEFAULT, "CGImageGetHeight");
-    __typeof__(&CGColorSpaceCreateDeviceRGB) makeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceCreateDeviceRGB");
-    __typeof__(&CGColorSpaceRelease) freeSpace = dlsym(RTLD_DEFAULT, "CGColorSpaceRelease");
-    __typeof__(&CGBitmapContextCreate) makeContext = dlsym(RTLD_DEFAULT, "CGBitmapContextCreate");
-    __typeof__(&CGContextDrawImage) drawImage = dlsym(RTLD_DEFAULT, "CGContextDrawImage");
-    __typeof__(&CGContextRelease) freeContext = dlsym(RTLD_DEFAULT, "CGContextRelease");
-    if (!getW || !getH || !makeSpace || !freeSpace || !makeContext || !drawImage || !freeContext) return nil;
-    size_t w = getW(cg), h = getH(cg);
-    if (!w || !h || w > 4096 || h > 4096 || w > SIZE_MAX / 4 / h) return nil;
-    NSMutableData *rgba = [NSMutableData dataWithLength:w * h * 4];
-    CGColorSpaceRef cs = makeSpace();
-    if (!cs) return nil;
-    CGContextRef ctx = makeContext(rgba.mutableBytes, w, h, 8, w * 4, cs,
-                                   (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
-    freeSpace(cs);
-    if (!ctx) return nil;
-    drawImage(ctx, CGRectMake(0, 0, w, h), cg);
-    freeContext(ctx);
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                   width:w height:h mipmapped:NO];
-    td.usage = MTLTextureUsageShaderRead;
-    id<MTLTexture> tex = [gDev newTextureWithDescriptor:td];
-    if (tex) [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:w * 4];
-    return tex;
+    return result;
 }
 
 static void setupQuantVAuxTextures(void) {
@@ -3556,9 +3576,11 @@ static void setupQuantVAuxTextures(void) {
     NSArray<NSString *> *names = @[@"18673.png", @"18690.png", @"LensRain.png", @"dx.png"];
     NSMutableDictionary *loaded = [NSMutableDictionary dictionary];
     for (NSString *name in names) {
-        NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:name]];
-        id<MTLTexture> tex = qvTextureFromImage(data);
-        if (tex) loaded[name.stringByDeletingPathExtension] = tex;
+        @autoreleasepool {
+            NSData *data = [NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:name]];
+            id<MTLTexture> tex = qvTextureFromImage(data);
+            if (tex) loaded[name.stringByDeletingPathExtension] = tex;
+        }
     }
     if (loaded.count) {
         if (gDev) { @synchronized (gDev) { gQuantVAuxTextures = loaded; } }
@@ -3863,6 +3885,7 @@ static void probeConsume(uint32_t idx) {
 }
 
 static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
+    if (gCfg.enable < 0.5f || gReloadingAssets) return;
     gFrame++;
 
     id<MTLTexture> depth = nil;
@@ -3885,7 +3908,6 @@ static void encodeENB(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
     os_unfair_lock_unlock(&gLock);
 
 
-    if (gCfg.enable < 0.5f) return;
     id<MTLTexture> color = drawable.texture;
     if (!color || color.isFramebufferOnly || !(color.usage & MTLTextureUsageShaderWrite)) { gWorking = NO; return; }
 
@@ -4139,8 +4161,10 @@ static void install(void) {
     for (int k = 0; k < 2; k++)
         gHistoryOff[k] = makeTex(MTLPixelFormatRGB10A2Unorm, 1, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite, NO);
     setupLut();
+    gReloadingAssets = YES;
     setupQuantVLUTs();
     setupQuantVAuxTextures();
+    gReloadingAssets = NO;
     gDefault = gCfg;
     if (iniDate()) reloadConfig();
     else if ([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]) applyText([NSUserDefaults.standardUserDefaults stringForKey:@"enbIni"]);
@@ -5533,11 +5557,13 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
     NSString *lutExt = url.pathExtension.lowercaseString;
     if ([lutExt isEqualToString:@"zip"]) {
         self.status.text = @"Đang giải nén gói mod...";
+        BOOL didStartAccessing = [url startAccessingSecurityScopedResource];
+        NSData *zipData = (url && size.unsignedLongLongValue <= 128ull * 1024ull * 1024ull)
+            ? [NSData dataWithContentsOfURL:url] : nil;
+        if (didStartAccessing) [url stopAccessingSecurityScopedResource];
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
-                NSData *zipData = size.unsignedLongLongValue <= 128ull * 1024ull * 1024ull
-                    ? [NSData dataWithContentsOfURL:url] : nil;
                 NSUInteger lutN = 0, texN = 0, settingCount = 0;
                 NSMutableString *iniText = [NSMutableString string];
                 BOOL imported = zipData && importQuantVZip(zipData, &lutN, &texN, iniText);
@@ -5566,8 +5592,10 @@ static float defaultOf(int i) { return *(float *)((char *)&gDefault + kItems[i].
                             settingCount = (NSUInteger)MAX(0, convertedCount);
                         }
                     }
+                    gReloadingAssets = YES;
                     setupQuantVLUTs();
                     setupQuantVAuxTextures();
+                    gReloadingAssets = NO;
                 }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ENBMenu *strongSelf = weakSelf;
