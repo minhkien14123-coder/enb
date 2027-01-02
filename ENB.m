@@ -3554,7 +3554,8 @@ static id<MTLTexture> qvTextureFromImage(NSData *data) {
                                        (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
         freeSpace(cs);
         if (!ctx) return nil;
-        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        __typeof__(&CGContextSetInterpolationQuality) setQual = dlsym(RTLD_DEFAULT, "CGContextSetInterpolationQuality");
+    if (setQual) setQual(ctx, kCGInterpolationHigh);
         drawImage(ctx, CGRectMake(0, 0, w, h), cg);
         freeContext(ctx);
 
